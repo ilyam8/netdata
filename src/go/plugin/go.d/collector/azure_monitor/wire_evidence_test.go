@@ -112,4 +112,4 @@ func testWireEvidenceBatch(names ...string) queryBatch {
 	}
 }
 
-// This fixture exercises a changed merge base on the fork.
+// This fixture exercises a merge during Go testing on the fork.
