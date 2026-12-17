@@ -1,0 +1,27 @@
+#!/bin/sh
+# FreeBSD nuageinit runs this at first boot. Only the dependency disk is writable.
+exec >/dev/console 2>&1
+set -eu
+finish() {
+    status=$?
+    trap - EXIT
+    echo "NETDATA_PILOT_EXIT=$status"
+    sync
+    /sbin/shutdown -p now
+    exit "$status"
+}
+trap finish EXIT
+echo NETDATA_PILOT_START
+mkdir /root/pilot-run
+cd /root/pilot-run
+tar -xf /dev/vtbd1
+if [ -e pilot/restore ]; then
+    tar -xf /dev/vtbd2 pilot/cache
+fi
+sh packaging/freebsd-pilot/guest.sh
+cat pilot/results/package-sha256.log pilot/results/live-data.log
+if [ ! -e pilot/restore ]; then
+    test -d pilot/cache/quarterly
+    find pilot/cache/quarterly -type f -name '*.pkg' | grep -q .
+    tar -b 20 -cf /dev/vtbd2 pilot/cache
+fi

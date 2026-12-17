@@ -1,0 +1,45 @@
+name: FreeBSD packaging pilot
+
+on:
+  push:
+    branches: [freebsd-ci-pilot]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: freebsd-packaging-pilot
+  cancel-in-progress: false
+
+jobs:
+  native:
+    if: github.event.repository.fork == true
+    runs-on: ubuntu-24.04
+    timeout-minutes: 85
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check hardware acceleration and install QEMU
+        run: |
+          nproc
+          free -h
+          df -h .
+          test -c /dev/kvm
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          test -w /dev/kvm
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends qemu-system-x86 qemu-utils genisoimage
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.27.5'
+          cache: false
+      - name: Prepare the official nightly and its dependencies
+        run: bash packaging/freebsd-pilot/prepare.sh
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: pilot/quarterly.tar
+          key: freebsd-pilot-15-amd64-55f1a4e5-v1
+      - name: Build and test in a disposable FreeBSD guest
+        run: bash packaging/freebsd-pilot/host.sh
