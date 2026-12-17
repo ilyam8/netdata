@@ -29,7 +29,8 @@ cp packaging/freebsd-pilot/user-data "$tmp/seed/"
 printf 'instance-id: pilot\nlocal-hostname: pilot\n' > "$tmp/seed/meta-data"
 genisoimage -quiet -rock -joliet -V cidata -o "$tmp/seed.iso" "$tmp/seed"
 
-inputs=(pilot/overlay pilot/distfiles pilot/source.txt pilot/ports.tar.gz packaging/freebsd-pilot/guest.sh)
+inputs=(pilot/overlay pilot/distfiles pilot/source.txt pilot/ports.tar.gz
+    packaging/freebsd-pilot/guest.sh packaging/freebsd-pilot/user-data)
 if [[ -f $cache ]]; then
     echo 'Warm dependency cache'
     touch pilot/restore
@@ -41,7 +42,7 @@ fi
 tar -cf "$tmp/input.tar" "${inputs[@]}"
 df -h .
 vm=(qemu-system-x86_64 -accel kvm -cpu host -smp 4 -m 10240
-    -display none -serial stdio -monitor none -no-reboot
+    -display none -serial stdio -monitor none
     -drive "if=virtio,file=$tmp/$image,format=qcow2,discard=unmap"
     -drive "if=virtio,file=$tmp/input.tar,format=raw,readonly=on"
     -drive "if=virtio,file=$cache,format=raw"

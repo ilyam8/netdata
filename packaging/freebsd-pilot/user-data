@@ -12,9 +12,25 @@ finish() {
 }
 trap finish EXIT
 echo NETDATA_PILOT_START
-mkdir /root/pilot-run
+if [ "${1:-}" != resume ]; then
+    mkdir /root/pilot-run
+    cd /root/pilot-run
+    tar -xf /dev/vtbd1
+    # The cloud image updates pkgbase on first boot. Kernel modules such as
+    # linprocfs must match the running kernel before Poudriere starts.
+    if [ "$(freebsd-version -k)" != "$(freebsd-version -r)" ]; then
+        freebsd-version -kru
+        test ! -s /etc/rc.local
+        echo '/bin/sh /root/pilot-run/packaging/freebsd-pilot/user-data resume' > /etc/rc.local
+        echo NETDATA_PILOT_REBOOT
+        sync
+        /sbin/shutdown -r now
+        trap - EXIT
+        exit 0
+    fi
+fi
 cd /root/pilot-run
-tar -xf /dev/vtbd1
+test "$(freebsd-version -k)" = "$(freebsd-version -r)"
 if [ -e pilot/restore ]; then
     tar -xf /dev/vtbd2 pilot/cache
 fi

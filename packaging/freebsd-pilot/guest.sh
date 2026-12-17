@@ -238,7 +238,7 @@ if [ -f "$package_cache/SHA256" ]; then
         if [ -L "$cached" ]; then
             target=$(readlink "$cached")
             case "$target" in
-                *[!a-zA-Z0-9_.+,~-]*) die "Unexpected package cache link." ;;
+                *[!a-zA-Z0-9_.+,~\$-]*) die "Unexpected package cache link." ;;
                 *.pkg) ;;
                 *) die "Unexpected package cache link." ;;
             esac
@@ -253,10 +253,20 @@ if [ -f "$package_cache/SHA256" ]; then
     done
 fi
 du -sk "$repo/.pkg-cache" | awk '{ print "dependency_cache_kib_before=" $1 }' >> "$results/stages.log"
+# Poudriere hardlinks selected archives from .pkg-cache into All, even on a
+# cold download. Count only links to files present before the fetch phase.
+find "$repo/.pkg-cache" -type f -name '*.pkg' -exec stat -f '%d:%i:%z:%m' {} + > "$work/restored"
 
 run build poudriere -N -e "$conf" bulk -B build -j pilot151 -p quarterly -b quarterly -J 1:4 -t -C -v net-mgmt/netdata
 package="$repo/All/netdata-$package_version.pkg"
 [ -f "$package" ] && [ -s "$build_log" ] || die "Poudriere did not produce the expected Netdata package and build log."
+stat -f '%d:%i:%z:%m' "$repo"/All/*.pkg > "$work/selected"
+reused=$(awk 'FILENAME == ARGV[1] { seen[$0]=1; next } $0 in seen { n++ } END { print n+0 }' \
+    "$work/restored" "$work/selected")
+printf 'dependency_archives_reused=%s\n' "$reused" >> "$results/stages.log"
+if [ -e "$input/restore" ] && [ "$reused" -eq 0 ]; then
+    die "The warm trial did not reuse any dependency archives."
+fi
 sha256 -q "$package" > "$results/package-sha256.log"
 run package-metadata pkg-static query -F "$package" '%n-%v %o %q'
 
