@@ -78,8 +78,11 @@ Netdata: {
 }
 ```
 
-From an independent client, refresh with `pkg update -r Netdata` and confirm
-`pkg rquery -U -r Netdata -a '%n %v %q %o'` returns only the target. Fetch with
+On a fresh independent client, run `pkg update` to populate **all enabled catalogs**, including
+FreeBSD's dependency catalogs. A preview with `-U` skips that refresh and can fail if a catalog is
+missing. For subsequent channel checks use `pkg update -r Netdata`. Check for signature errors even
+when the command exits successfully. Confirm `pkg rquery -U -r Netdata -a '%n %v %q %o'` returns
+only the expected name, version, ABI and origin. Fetch with
 `pkg fetch -Uy -r Netdata -o "$EMPTY_DIRECTORY" netdata` and compare the file in `All/` with the
 approved SHA-256. Check the planned publisher, versions and dependency changes with
 `pkg install -Un netdata` or `pkg upgrade -Un netdata`. An existing distribution package may require
