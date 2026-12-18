@@ -68,6 +68,7 @@ jobs:
           bash -n packaging/freebsd/build.sh
           sh -n packaging/freebsd/check-dependencies.sh
           sh -n packaging/freebsd/guest.sh
+          sh -n packaging/freebsd/overlay/files/pkg-upgrade.in
           sh -n packaging/freebsd/user-data
 
       # The release may have frozen its source before the Build dispatch ref moved.

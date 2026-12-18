@@ -52,7 +52,9 @@ a disposable FreeBSD 15.1 ZFS guest with four vCPUs and 10 GiB of RAM. Only publ
   The guest checks them again after the install test. Compilation uses locally prepared distfiles.
 - A clean clone installs the result. Checks cover package metadata, checksums, dependencies, samples,
   installed helper permissions, component versions, CLI, dashboard, numeric CPU, RAM and uptime rows,
-  the live API version and shutdown. The rc service defaults to disabled.
+  the live API version and shutdown. The jail also replaces the package twice, once with a running,
+  boot-disabled Agent and once with a stopped, boot-enabled Agent. The resulting `service_upgrade=pass`
+  receipt requires both checks. A same-version replacement verifies a PID change independently of version.
 - [export.py](export.py) reads only four expected regular files from the result disk and checks the package
   digest, QA receipt, ABI, origin, version, prefix and Python exclusion before upload.
 
@@ -66,6 +68,34 @@ corruption. It is not a package signature. Inspect the remaining files before re
 | `distinfo` | Sizes and SHA-256 values of source, Go vendor tree, SQLite and dashboard archives |
 | `packages.txt` | Dependency package filenames and digests from the Poudriere repository |
 | `qa.txt` | Guest and jail versions, package checks, runtime samples and stage timings |
+
+## Service behavior during direct package upgrades
+
+The package installs a [per-package trigger](overlay/files/netdata-upgrade.ucl.in) and a
+[service helper](overlay/files/pkg-upgrade.in). They run inside the target system after file replacement,
+without kickstart or an OPNsense plugin. An ordinary install script can have its child processes reaped
+by pkg. The trigger checks pkg's per-package upgrade flag and restricts service actions to live installs.
+
+| Before a normal `pkg upgrade netdata` or local `pkg install ./netdata-….pkg` | With the default pkg settings |
+|---|---|
+| Fresh install | Leave the service stopped and disabled by default |
+| Running under rc, even if disabled at boot | Restart with `service netdata onerestart`, check for a new PID, CLI pong and the installed version |
+| Stopped, even if enabled at boot | Leave it stopped |
+
+Boot settings are never rewritten. The check uses the local CLI so custom web ports work. Treat forced
+reinstallation as a replacement. A repository upgrade still requires pkg to select a newer package.
+
+- With `HANDLE_RC_SCRIPTS=yes`, pkg owns service actions and can start a stopped, enabled service.
+  The helper reads the standard pkg configuration and inherited overrides via `pkg-static config`.
+  A separate configuration file passed only to the outer command with `-C` may differ.
+- This requires normal live package transactions with scripts, per-package triggers and pkg installed
+  inside the target. For staged roots, disabled scripts or triggers, or `pkg add`, verify the service
+  separately. When the os-netdata template is present the helper defers to the plugin. This does not
+  prevent the package manager from replacing a vendor package.
+- A trigger error can leave the package installed and pkg can still exit successfully. Check
+  `service netdata onestatus`, `netdatacli ping` and `netdatacli version` against `netdata -v`.
+  Review the Agent logs and configuration before retrying `service netdata onerestart` for a service
+  that was running. Verify the live version independently in any installer.
 
 ## Maintenance and failure diagnosis
 

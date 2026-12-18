@@ -48,7 +48,8 @@ def export(disk, destination, package_version, version):
         raise ValueError("the exported package differs from the guest checksum")
     qa = (destination / "qa.txt").read_text().splitlines()
     required = ("qa=pass", f"release={version}", f"live_version={version}",
-                f"package_version={package_version}", "helper_permissions=pass", "python_d=absent")
+                f"package_version={package_version}", "helper_permissions=pass", "python_d=absent",
+                "service_upgrade=pass")
     if any(qa.count(line) != 1 for line in required):
         raise ValueError("guest QA is missing or does not match the requested release")
     verify_package(package, package_version)

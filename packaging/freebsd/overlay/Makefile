@@ -64,7 +64,7 @@ CFLAGS+=	-D_WANT_VMMETER
 
 EXTRACT_AFTER_ARGS=	--no-same-owner --no-same-permissions
 
-SUB_FILES=	${PORTNAME}.conf.sample
+SUB_FILES=	${PORTNAME}.conf.sample netdata-upgrade.ucl pkg-upgrade
 SUB_LIST=	NETDATA_PERST=${NETDATA_PERST}
 
 USERS=		netdata
@@ -86,6 +86,7 @@ PLIST_SUB=	NETDATA_CACHE=${NETDATA_CACHE} \
 post-install:
 	${MKDIR} ${STAGEDIR}${ETCDIR}/scripts.d \
 		 ${STAGEDIR}${PREFIX}/etc/newsyslog.conf.d \
+		 ${STAGEDIR}${PREFIX}/share/pkg/triggers/post_install \
 		 ${STAGEDIR}${NETDATA_CACHE} \
 		 ${STAGEDIR}${NETDATA_LOG} \
 		 ${STAGEDIR}${NETDATA_PERST} \
@@ -96,6 +97,8 @@ post-install:
 	${INSTALL_DATA} ${WRKDIR}/netdata.conf.sample ${STAGEDIR}${ETCDIR}/netdata.conf.sample
 	${INSTALL_DATA} ${FILESDIR}/netdata.newsyslog.conf.sample ${STAGEDIR}${ETCDIR}/netdata.newsyslog.conf.sample
 	${INSTALL_SCRIPT} ${FILESDIR}/netdata_required.sample ${STAGEDIR}${PREFIX}/etc/rc.d
+	${INSTALL_SCRIPT} ${WRKDIR}/pkg-upgrade ${STAGEDIR}${PREFIX}/libexec/${PORTNAME}/
+	${INSTALL_DATA} ${WRKDIR}/netdata-upgrade.ucl ${STAGEDIR}${PREFIX}/share/pkg/triggers/post_install/netdata.ucl
 	${TOUCH} ${STAGEDIR}${ETCDIR}/.opt-out-from-anonymous-statistics
 	${RM} -r ${STAGEDIR}${PREFIX}/libexec/${PORTNAME}/netdata-updater.sh \
 		 ${STAGEDIR}${PREFIX}/lib/${PORTNAME}/conf.d/netdata-updater.conf \

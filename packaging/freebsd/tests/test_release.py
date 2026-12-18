@@ -126,7 +126,8 @@ class ExportTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.disk = Path(tmp.name) / "output.tar"
         self.target = self.disk.parent / "result"
-        self.qa = b"release=v2.13.1\npackage_version=2.13.1_5\nlive_version=v2.13.1\nhelper_permissions=pass\npython_d=absent\nqa=pass\n"
+        self.qa = (b"release=v2.13.1\npackage_version=2.13.1_5\nlive_version=v2.13.1\n"
+                   b"helper_permissions=pass\npython_d=absent\nservice_upgrade=pass\nqa=pass\n")
 
     def run_export(self, *, abi="FreeBSD:15:amd64", digest=None, extra=None):
         data = io.BytesIO()
@@ -163,6 +164,11 @@ class ExportTest(unittest.TestCase):
     def test_mismatched_runtime(self):
         self.qa = self.qa.replace(b"live_version=v2.13.1", b"live_version=v2.13.0")
         with self.assertRaises(ValueError):
+            self.run_export()
+
+    def test_missing_service_upgrade(self):
+        self.qa = self.qa.replace(b"service_upgrade=pass\n", b"")
+        with self.assertRaisesRegex(ValueError, "guest QA"):
             self.run_export()
 
     def test_unexpected_member(self):

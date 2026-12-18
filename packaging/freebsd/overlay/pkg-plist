@@ -26,6 +26,7 @@ libexec/netdata/charts.d/example.chart.sh
 libexec/netdata/charts.d/libreswan.chart.sh
 libexec/netdata/charts.d/opensips.chart.sh
 libexec/netdata/install-service.sh
+libexec/netdata/pkg-upgrade
 libexec/netdata/plugins.d/alarm-notify.sh
 @(root,netdata,4750) libexec/netdata/plugins.d/apps.plugin
 libexec/netdata/plugins.d/cgroup-network-helper.sh
@@ -49,6 +50,7 @@ sbin/systemd-cat-native
 %%DATADIR%%/build-info-cmake-cache.gz
 %%DATADIR%%/web/netdata-swagger.json
 %%DATADIR%%/web/netdata-swagger.yaml
+share/pkg/triggers/post_install/netdata.ucl
 @(netdata,netdata,0640) %%ETCDIR%%/.opt-out-from-anonymous-statistics
 @sample(netdata,netdata,0640) %%ETCDIR%%/netdata.conf.sample
 @sample %%ETCDIR%%/netdata.newsyslog.conf.sample etc/newsyslog.conf.d/netdata.conf

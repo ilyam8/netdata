@@ -106,6 +106,14 @@ check_helper() {
         die "Unexpected owner or mode for $1."
 }
 
+check_stopped() {
+    local status=0
+    jexec "$smoke" service netdata onestatus > "$log_dir/$1.log" 2>&1 || status=$?
+    if [ "$status" -ne 1 ] || ! grep -Fq 'netdata is not running' "$log_dir/$1.log"; then
+        die "Expected a stopped Netdata service during $1."
+    fi
+}
+
 [ "$(id -u)" -eq 0 ] || die "Run this script as root inside the FreeBSD build guest."
 os=$(freebsd-version -k)
 case "$os:$(uname -m)" in
@@ -268,7 +276,7 @@ run start-smoke-jail jail -c name="$smoke" path="$smoke_root" host.hostname=netd
     ip4.addr=127.0.0.1 ip6=disable mount.devfs persist
 smoke_started=yes
 # The mounted repository is the only source for the transaction.
-run install-runtime pkg-static -j "$smoke" -R /etc/build-repos install -y -r NetdataBuild "netdata-$package_version"
+run install-runtime pkg-static -j "$smoke" -R /etc/build-repos install -y -r NetdataBuild pkg "netdata-$package_version"
 run runtime-ldconfig jexec "$smoke" service ldconfig start
 run installed-packages pkg-static -j "$smoke" query -a '%n'
 if grep -Eq '^(cmake.*|go[0-9]*|ninja|gmake|poudriere|python[0-9]*|py[0-9]+-.*)$' "$log_dir/installed-packages.log"; then
@@ -300,6 +308,10 @@ grep -Fxq "go.d.plugin, version: $agent_version" "$log_dir/go-version.log" || di
 grep -Fxq "scripts.d.plugin, version: $agent_version" "$log_dir/scripts-version.log" ||
     die "Unexpected version from scripts.d.plugin."
 
+check_stopped fresh-install
+if jexec "$smoke" service netdata enabled; then
+    die "The package enabled Netdata on a fresh install."
+fi
 run start-agent jexec "$smoke" service netdata onestart
 api=http://127.0.0.1:19999
 show_command curl -fsS --noproxy '*' --max-time 3 "$api/api/v1/info"
@@ -330,7 +342,26 @@ for chart in system.cpu system.ram system.uptime; do
         select(. > 0) | "\($chart) numeric_rows=\(.)"
     ' "$work/chart.json" >> "$results/qa.txt" || die "No numeric samples for $chart."
 done
+# Replacing the same archive exercises pkg's upgrade path even for the first
+# build of a release. Require a new process, even when the version is unchanged.
+run replace-running pkg-static -j "$smoke" -R /etc/build-repos install -Ufy -r NetdataBuild "/build-repo/All/netdata-$package_version.pkg"
+run restarted-status jexec "$smoke" service netdata onestatus
+if cmp -s "$log_dir/service-status.log" "$log_dir/restarted-status.log" ||
+    jexec "$smoke" service netdata enabled; then
+    die "Replacement must restart a manually started Agent and leave it disabled at boot."
+fi
+run restarted-version jexec "$smoke" /usr/local/sbin/netdatacli version
+grep -Fxq "netdata $agent_version" "$log_dir/restarted-version.log" || die "Unexpected version after replacement."
+run restarted-api curl -fsS --noproxy '*' --retry 5 --retry-connrefused --max-time 5 "$api/api/v1/info"
+jq -e --arg version "$agent_version" '.version == $version' "$log_dir/restarted-api.log" >/dev/null ||
+    die "The restarted Agent did not serve the expected API version."
 run stop-agent jexec "$smoke" service netdata onestop
+mkdir -p "$smoke_root/etc/rc.conf.d"
+echo 'netdata_enable="YES"' > "$smoke_root/etc/rc.conf.d/netdata"
+run replace-stopped pkg-static -j "$smoke" -R /etc/build-repos install -Ufy -r NetdataBuild "/build-repo/All/netdata-$package_version.pkg"
+run still-enabled jexec "$smoke" service netdata enabled
+check_stopped stopped-upgrade
+printf 'service_upgrade=pass\n' >> "$results/qa.txt"
 run remove-smoke-jail jail -r "$smoke"
 unset smoke_started
 run unmount-test-repo umount "$smoke_root/build-repo"
