@@ -1,0 +1,25 @@
+name: FreeBSD release validation
+on:
+  push:
+    branches: [freebsd-build-check]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    if: github.event.repository.fork == true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - version: v2.13.1
+            source: bf5685b8a47d644dbee923d28f950a1311b4f365
+          - version: v2.13.0-654-nightly
+            source: 293afea254e88e79ac76ff4c2189f8df0bae6491
+    uses: ./.github/workflows/freebsd.yml
+    with:
+      version: ${{ matrix.version }}
+      source_sha: ${{ matrix.source }}
+      revision: '1'
