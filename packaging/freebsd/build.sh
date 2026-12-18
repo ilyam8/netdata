@@ -33,7 +33,7 @@ test ! -e artifacts
 mkdir input
 mkdir -p "$distfiles" "$(dirname "$port")"
 printf 'Verifying the signed source manifest and release identity\n' >&2
-python3 "$builder/release.py" --work "$tmp" --version "$VERSION" --source "$SOURCE_SHA"
+python3 "$builder/release.py" --work "$tmp" --version "$VERSION" --source "$SOURCE_SHA" --expected-digest "${BUILD_SHA256:-}"
 cat input/source.txt
 root=$(sed -n 's/^source_root=//p' input/source.txt)
 pkg_version=$(sed -n 's/^package_version=//p' input/source.txt)

@@ -7,10 +7,11 @@ import re
 import subprocess
 import sys
 import tarfile
+import tempfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from release_info import read_release_info
+from release_info import MAX_BYTES, read_release_info
 
 # Reviewed Netdata package keyring, independent of the release artifact store.
 KEY_URL = "https://repository.netdata.cloud/netdatabot.gpg.key"
@@ -40,23 +41,34 @@ def published_channel(jobs):
     return channels[0]
 
 
-def resolve_build(run_id, source):
-    """The Build workflow also runs for PRs and produces development artifacts."""
-    if not re.fullmatch(r"[1-9][0-9]*", run_id) or not re.fullmatch(r"[0-9a-f]{40}", source):
-        raise ValueError("invalid Build run or commit")
-    repo = "repos/netdata/netdata"
+def dist_identity(dist, channel):
+    """Read only the bounded stamp. The public signature must authenticate the same bytes before use."""
+    archives = list(dist.glob("netdata-*.tar.gz"))
+    if len(archives) != 1:
+        raise ValueError("expected one distribution archive")
+    path = archives[0]
+    with tarfile.open(path, "r:gz") as tar, tempfile.TemporaryDirectory() as tmp:
+        entries = [item for item in tar if re.fullmatch(r"[^/]+/packaging/release-info", item.name)]
+        if len(entries) != 1 or not entries[0].isfile() or not 0 < entries[0].size <= MAX_BYTES:
+            raise ValueError("expected one valid release stamp")
+        stamp = Path(tmp) / "release-info"
+        stamp.write_bytes(tar.extractfile(entries[0]).read())
+        release = read_release_info(stamp)
+    info = identity(release["version"], release["source"])
+    if info["channel"] != channel or info["channel"] != release["channel"]:
+        raise ValueError("published channel disagrees with source stamp")
+    info["build_sha256"] = checksum(path)
+    return info
+
+
+def resolve_build(run_id, dist):
+    if not re.fullmatch(r"[1-9][0-9]*", run_id):
+        raise ValueError("invalid Build run")
     jobs = subprocess.check_output([
-        "gh", "api", "--paginate", f"{repo}/actions/runs/{run_id}/jobs?per_page=100",
+        "gh", "api", "--paginate", f"repos/netdata/netdata/actions/runs/{run_id}/jobs?per_page=100",
         "--jq", '.jobs[] | select(.conclusion == "success") | .name',
     ], text=True).splitlines()
-    channel = published_channel(jobs)
-    version = subprocess.check_output([
-        "gh", "api", "-H", "Accept: application/vnd.github.raw+json",
-        f"{repo}/contents/packaging/version?ref={source}",
-    ], text=True).strip()
-    if identity(version, source)["channel"] != channel:
-        raise ValueError("published channel disagrees with packaging/version")
-    return version
+    return dist_identity(dist, published_channel(jobs))
 
 
 def manifest_entry(manifest, filename):
@@ -115,7 +127,7 @@ def check_source(parent, info):
     return root
 
 
-def prepare(version, source, work, inputs):
+def prepare(version, source, work, inputs, expected_digest):
     info = identity(version, source)
     url = f"https://artifacts.netdata.cloud/{info['channel']}/{version}"
     filename = f"netdata-{version}.tar.gz"
@@ -123,6 +135,8 @@ def prepare(version, source, work, inputs):
         fetch(f"{url}/{name}", work / name, 1024 * 1024)
     verify_manifest(work)
     size, digest = manifest_entry((work / "Manifest").read_text(), filename)
+    if expected_digest and digest != expected_digest:
+        raise ValueError("signed source archive differs from the triggering Build")
     archive = inputs / "distfiles/netdata" / filename
     fetch(f"{url}/{filename}", archive, size, digest)
     if archive.stat().st_size != size:
@@ -141,15 +155,17 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", default="")
     parser.add_argument("--build-run", default="")
-    parser.add_argument("--source", required=True)
+    parser.add_argument("--source", default="")
+    parser.add_argument("--dist", type=Path)
+    parser.add_argument("--expected-digest", default="")
     parser.add_argument("--work", type=Path)
     args = parser.parse_args()
     try:
         if args.work:
-            prepare(args.version, args.source, args.work.resolve(), Path("input"))
+            prepare(args.version, args.source, args.work.resolve(), Path("input"), args.expected_digest)
         else:
-            tag = resolve_build(args.build_run, args.source) if args.build_run else args.version
-            for key, value in identity(tag, args.source).items():
+            resolved = resolve_build(args.build_run, args.dist) if args.build_run else identity(args.version, args.source)
+            for key, value in resolved.items():
                 print(f"{key}={value}")
     except subprocess.CalledProcessError as error:
         print(f"Release validation failed in {Path.cwd()}: {error}", file=sys.stderr)

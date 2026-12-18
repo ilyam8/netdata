@@ -18,7 +18,7 @@ smoke=netdata-smoke
 smoke_root="$work/smoke"
 
 die() {
-    printf '%s\n' "$*" >&2
+    printf 'NETDATA_FREEBSD_ERROR %s\n' "$*" >&2
     exit 1
 }
 
@@ -302,7 +302,7 @@ until curl -fsS --noproxy '*' --max-time 3 "$api/api/v1/info" > "$work/info.json
     attempt=$((attempt + 1))
     if [ "$attempt" -eq 45 ]; then
         cat "$log_dir/http.log" >&2
-        tail -n 40 "$smoke_root/var/log/netdata/error.log" >&2 || :
+        tail -n 40 "$smoke_root/var/log/netdata/daemon.log" >&2 || :
         die "The installed Agent did not return the expected live version."
     fi
     sleep 2

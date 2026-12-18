@@ -45,6 +45,24 @@ class SourceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 release.published_channel(jobs)
 
+    def test_build_uses_frozen_source_and_binds_archive(self):
+        version = "v2.13.0-654-nightly"
+        stamp = f"version={version}\nchannel=nightly\nsource={COMMIT}\n".encode()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "netdata-v2.13.0-654-gabcd1234ab.tar.gz"
+            with tarfile.open(path, "w:gz") as archive:
+                add_entry(archive, "netdata-v2.13.0-654-gabcd1234ab/packaging/release-info", stamp)
+            info = release.dist_identity(path.parent, "nightly")
+            self.assertEqual(info["source"], COMMIT)
+            self.assertEqual(info["build_sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
+            with self.assertRaises(ValueError):
+                release.dist_identity(path.parent, "stable")
+            with tarfile.open(path, "w:gz") as archive:
+                for root in ("first", "second"):
+                    add_entry(archive, f"{root}/packaging/release-info", stamp)
+            with self.assertRaises(ValueError):
+                release.dist_identity(path.parent, "nightly")
+
     def test_manifest(self):
         name = "netdata-v2.13.1.tar.gz"
         digest = "f" * 64
