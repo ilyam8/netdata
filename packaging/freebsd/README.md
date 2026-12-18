@@ -123,6 +123,9 @@ reinstallation as a replacement. A repository upgrade still requires pkg to sele
 
 ## Publication boundary
 
+Use the [standalone publisher](REPOSITORY.md) to stage, sign, verify and activate a single approved
+candidate on a FreeBSD origin. The build jobs have no signing credentials or publication step.
+
 Before distribution, qualify the exact digest on the supported systems and review the privileged helpers,
 dashboard redistribution terms, bundled inputs, hardening and upgrade behavior. On OPNsense, the vendor
 plugin regenerates the Agent configuration and service flag. The build job cannot qualify that integration.
