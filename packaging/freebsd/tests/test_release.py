@@ -1,0 +1,138 @@
+"""Host-side checks. Run with python3 -m unittest discover -s packaging/freebsd/tests."""
+
+import hashlib
+import io
+import json
+import sys
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import release
+from export import export
+
+COMMIT = "abcd1234" * 5
+
+
+class SourceTest(unittest.TestCase):
+    def test_identity(self):
+        for version, channel, package, root in (
+            ("v2.13.1", "stable", "2.13.1_5", "netdata-v2.13.1"),
+            ("v2.13.0-654-nightly", "nightly", "2.13.0.654", "netdata-v2.13.0-654-gabcd1234ab"),
+        ):
+            with self.subTest(version=version):
+                self.assertEqual(release.identity(version, COMMIT), {
+                    "version": version, "channel": channel, "source": COMMIT,
+                    "source_root": root, "package_version": package,
+                })
+
+    def test_invalid_identity(self):
+        for version, source in (
+            ("latest", COMMIT), ("v1.2.3-rc1", COMMIT), ("v2.13.1-0-nightly", COMMIT),
+            ("../nightly", COMMIT), ("v1.2.3\nfoo=bar", COMMIT), ("v1.2.3", COMMIT[:10]),
+        ):
+            with self.subTest(version=version), self.assertRaises(ValueError):
+                release.identity(version, source)
+
+    def test_publisher(self):
+        stable = "Publish Stable Release Artifacts"
+        nightly = "Publish Nightly Release Artifacts"
+        self.assertEqual(release.published_channel([stable, "Create Release Draft"]), "stable")
+        self.assertEqual(release.published_channel([nightly]), "nightly")
+        for jobs in ([stable, nightly], [], ["Create Release Draft"]):
+            with self.assertRaises(ValueError):
+                release.published_channel(jobs)
+
+    def test_manifest(self):
+        name = "netdata-v2.13.1.tar.gz"
+        digest = "f" * 64
+        line = f"{name} 42 {digest}\n"
+        alias = f"netdata-latest.tar.gz 123 {digest}\n"
+        self.assertEqual(release.manifest_entry(alias + line, name), (42, digest))
+        for bad in (alias, line * 2, line + name, line[:-2], line.replace("42", "-1"), line.strip() + " extra"):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                release.manifest_entry(bad, name)
+
+    def test_archive_identity(self):
+        version = "v2.13.0-654-nightly"
+        info = release.identity(version, COMMIT)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / info["source_root"]
+            metadata = root / "packaging"
+            metadata.mkdir(parents=True)
+            stamp = metadata / "release-info"
+            version_file = metadata / "version"
+            version_file.write_text(version + "\n")
+            for key, value in (("channel", "stable"), ("source", "f" * 40), ("version", "v2.13.0")):
+                fields = dict(info, **{key: value})
+                stamp.write_text("version={version}\nchannel={channel}\nsource={source}\n".format(**fields))
+                with self.assertRaises(ValueError):
+                    release.check_source(root.parent, info)
+            stamp.write_text("version={version}\nchannel={channel}\nsource={source}\n".format(**info))
+            self.assertEqual(release.check_source(root.parent, info), root)
+            version_file.write_text("v2.13.0\n")
+            with self.assertRaises(ValueError):
+                release.check_source(root.parent, info)
+
+
+def add_entry(archive, name, data):
+    entry = tarfile.TarInfo(name)
+    entry.size = len(data)
+    archive.addfile(entry, io.BytesIO(data))
+
+
+class ExportTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.disk = Path(tmp.name) / "output.tar"
+        self.target = self.disk.parent / "result"
+        self.qa = b"release=v2.13.1\npackage_version=2.13.1_5\nlive_version=v2.13.1\nhelper_permissions=pass\npython_d=absent\nqa=pass\n"
+
+    def run_export(self, *, abi="FreeBSD:15:amd64", digest=None, extra=None):
+        data = io.BytesIO()
+        metadata = {"name": "netdata", "version": "2.13.1_5", "abi": abi, "prefix": "/usr/local",
+                    "origin": "net-mgmt/netdata", "deps": {"curl": {}}}
+        with tarfile.open(fileobj=data, mode="w") as package:
+            add_entry(package, "+COMPACT_MANIFEST", json.dumps(metadata).encode())
+        payload = data.getvalue()
+        expected = digest or hashlib.sha256(payload).hexdigest()
+        with tarfile.open(self.disk, "w") as disk:
+            add_entry(disk, "netdata.pkg", payload)
+            add_entry(disk, "SHA256", (expected + "\n").encode())
+            add_entry(disk, "packages.txt", b"curl.pkg " + b"1" * 64 + b"\n")
+            add_entry(disk, "qa.txt", self.qa)
+            if extra:
+                add_entry(disk, extra, b"unexpected")
+        export(self.disk, self.target, "2.13.1_5", "v2.13.1")
+        return payload
+
+    def test_tested_bytes(self):
+        expected = self.run_export()
+        self.assertEqual((self.target / "netdata-2.13.1_5.pkg").read_bytes(), expected)
+        self.assertEqual((self.target / "SHA256").read_text(),
+                         f"{hashlib.sha256(expected).hexdigest()}  netdata-2.13.1_5.pkg\n")
+
+    def test_wrong_abi(self):
+        with self.assertRaises(ValueError):
+            self.run_export(abi="FreeBSD:14:amd64")
+
+    def test_corrupt_package(self):
+        with self.assertRaises(ValueError):
+            self.run_export(digest="0" * 64)
+
+    def test_mismatched_runtime(self):
+        self.qa = self.qa.replace(b"live_version=v2.13.1", b"live_version=v2.13.0")
+        with self.assertRaises(ValueError):
+            self.run_export()
+
+    def test_unexpected_member(self):
+        with self.assertRaises(ValueError):
+            self.run_export(extra="../escape")
+        self.assertFalse((self.disk.parent / "escape").exists())
+
+    def test_duplicate_member(self):
+        with self.assertRaises(ValueError):
+            self.run_export(extra="SHA256")
