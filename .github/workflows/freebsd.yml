@@ -22,6 +22,10 @@ on:
         description: Full Agent commit in the release archive
         required: true
         type: string
+      revision:
+        description: Package revision (0 for the original build)
+        default: '0'
+        type: string
   workflow_call:
     inputs:
       version:
@@ -29,6 +33,9 @@ on:
         type: string
       source_sha:
         required: true
+        type: string
+      revision:
+        default: '0'
         type: string
 
 permissions:
@@ -81,9 +88,10 @@ jobs:
           BUILD_RUN: ${{ github.event.workflow_run.id }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           VERSION: ${{ inputs.version }}
+          REVISION: ${{ inputs.revision || '0' }}
         run: |
           python3 packaging/freebsd/release.py --build-run "$BUILD_RUN" --dist "$RUNNER_TEMP/agent-dist" \
-            --version "$VERSION" --source "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+            --version "$VERSION" --source "$SOURCE_SHA" --revision "$REVISION" >> "$GITHUB_OUTPUT"
       - name: Check hardware acceleration and install QEMU
         run: |
           nproc
@@ -105,6 +113,7 @@ jobs:
         env:
           SOURCE_SHA: ${{ steps.release.outputs.source }}
           VERSION: ${{ steps.release.outputs.version }}
+          REVISION: ${{ steps.release.outputs.revision }}
           BUILD_SHA256: ${{ steps.release.outputs.build_sha256 }}
         run: bash packaging/freebsd/build.sh
       - name: Retain the tested package and build evidence

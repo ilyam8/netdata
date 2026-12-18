@@ -1,5 +1,7 @@
 #!/bin/sh
 # Build and test a native package inside a fresh FreeBSD 15.1 amd64 ZFS guest.
+# FreeBSD sh supports local variables in shell functions.
+# shellcheck disable=SC3043
 set -eu
 export LC_ALL=C
 export PATH=/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin
@@ -38,7 +40,14 @@ source_value() {
 }
 
 show_command() {
-    # These commands use only public build inputs and disposable guest paths.
+    # The guest receives only public inputs. Keep URL queries and credentials
+    # out of the console even if a future command includes them.
+    case "$*" in
+        *://*@*|*://*'?'*|*--password*|*--token*|*Authorization:*|*PASSWORD=*|*TOKEN=*|*SECRET=*)
+            printf '+ %s [arguments redacted]\n' "${1##*/}" >&2
+            return 1
+            ;;
+    esac
     printf '+' >&2
     for argument do
         printf " '%s'" "$(printf '%s' "$argument" | sed "s/'/'\\\\''/g")" >&2
@@ -47,15 +56,17 @@ show_command() {
 }
 
 run() {
-    local step started status
+    local step started status redacted=no
     step=$1
     shift
-    show_command "$@"
+    show_command "$@" || redacted=yes
     started=$(date +%s)
     status=0
     "$@" > "$log_dir/$step.log" 2>&1 || status=$?
     if [ "$status" -ne 0 ]; then
-        tail -n 40 "$log_dir/$step.log" >&2 || :
+        if [ "$redacted" = no ]; then
+            tail -n 40 "$log_dir/$step.log" >&2 || :
+        fi
         printf '%s failed in %s with exit status %s\n' "$step" "$PWD" "$status" >&2
         exit "$status"
     fi
@@ -81,7 +92,9 @@ cleanup() {
 check_sample() {
     local sample="$smoke_root/usr/local/$1"
     local installed="$smoke_root/usr/local/$2"
-    [ -s "$sample" ] && cmp -s "$sample" "$installed" || die "Missing or mismatched installed sample for $2."
+    if [ ! -s "$sample" ] || ! cmp -s "$sample" "$installed"; then
+        die "Missing or mismatched installed sample for $2."
+    fi
 }
 
 check_helper() {
@@ -107,17 +120,19 @@ agent_version=$(source_value version) || die "Expected one release version in in
 package_version=$(source_value package_version) || die "Expected one package version in input/source.txt."
 printf '%s\n' "$agent_version" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9]+-nightly)?$' ||
     die "Invalid release version."
+expected_version=${agent_version#v}
 case "$agent_version" in
     *-nightly)
-        expected_version=${agent_version#v}
         expected_version=${expected_version%-nightly}
-        [ "$package_version" = "${expected_version%-*}.${expected_version##*-}" ] || die "Invalid nightly package version."
-        ;;
-    *)
-        printf '%s\n' "$package_version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(_[0-9]+)?$' &&
-            [ "${package_version%_*}" = "${agent_version#v}" ] || die "Invalid stable package version."
+        expected_version=${expected_version%-*}.${expected_version##*-}
         ;;
 esac
+revision=$(source_value revision) || die "Missing package revision."
+printf '%s\n' "$revision" | grep -Eq '^(0|[1-9][0-9]{0,5})$' || die "Invalid package revision."
+if [ "$revision" != 0 ]; then
+    expected_version="${expected_version}_$revision"
+fi
+[ "$package_version" = "$expected_version" ] || die "Invalid package version."
 [ -c /dev/vtbd2 ] || die "The result disk is missing."
 build_log="$work/poudriere/data/logs/bulk/freebsd151-quarterly/build/logs/netdata-$package_version.log"
 guest_start=$(date +%s)

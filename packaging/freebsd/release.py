@@ -19,16 +19,22 @@ KEY_SHA256 = "a18bd0303840126254b05a972f20df17c851d1573d28866ff67f55e152762e4f"
 VERSION = re.compile(r"v((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))(?:-([1-9]\d*)-nightly)?", re.ASCII)
 
 
-def identity(version, source):
+def identity(version, source, revision="0"):
     match = VERSION.fullmatch(version)
     if not match or len(version) > 64 or not re.fullmatch(r"[a-f0-9]{40}", source):
         raise ValueError("expected vX.Y.Z or vX.Y.Z-N-nightly and a full lowercase commit SHA")
+    if not re.fullmatch(r"0|[1-9][0-9]{0,5}", revision):
+        raise ValueError("package revision must be a decimal integer from 0 to 999999")
     base, build = match.groups()
+    package_version = f"{base}.{build}" if build else base
+    if revision != "0":
+        package_version += "_" + revision
     return {
         "version": version,
         "channel": "nightly" if build else "stable",
         "source": source,
-        "package_version": f"{base}.{build}" if build else f"{base}_5",
+        "revision": revision,
+        "package_version": package_version,
         "source_root": f"netdata-v{base}-{build}-g{source[:10]}" if build else f"netdata-v{base}",
     }
 
@@ -127,8 +133,8 @@ def check_source(parent, info):
     return root
 
 
-def prepare(version, source, work, inputs, expected_digest):
-    info = identity(version, source)
+def prepare(version, source, work, inputs, expected_digest, revision):
+    info = identity(version, source, revision)
     url = f"https://artifacts.netdata.cloud/{info['channel']}/{version}"
     filename = f"netdata-{version}.tar.gz"
     for name in ("Manifest", "Manifest.sig"):
@@ -156,15 +162,17 @@ if __name__ == "__main__":
     parser.add_argument("--version", default="")
     parser.add_argument("--build-run", default="")
     parser.add_argument("--source", default="")
+    parser.add_argument("--revision", default="0")
     parser.add_argument("--dist", type=Path)
     parser.add_argument("--expected-digest", default="")
     parser.add_argument("--work", type=Path)
     args = parser.parse_args()
     try:
         if args.work:
-            prepare(args.version, args.source, args.work.resolve(), Path("input"), args.expected_digest)
+            prepare(args.version, args.source, args.work.resolve(), Path("input"), args.expected_digest, args.revision)
         else:
-            resolved = resolve_build(args.build_run, args.dist) if args.build_run else identity(args.version, args.source)
+            resolved = (resolve_build(args.build_run, args.dist) if args.build_run
+                        else identity(args.version, args.source, args.revision))
             for key, value in resolved.items():
                 print(f"{key}={value}")
     except subprocess.CalledProcessError as error:

@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # Run from the checkout on a fresh Ubuntu amd64 runner. Only public inputs enter the VM.
 set -Eeuo pipefail
-trap 'rc=$?; printf "FreeBSD build failed in %s at line %s (status %s)\n" "$PWD" "$LINENO" "$rc" >&2; exit "$rc"' ERR
+build_failed() {
+    printf 'FreeBSD build failed in %s at line %s (status %s)\n' "$PWD" "$2" "$1" >&2
+    exit "$1"
+}
+trap 'build_failed "$?" "$LINENO"' ERR
 export LC_ALL=C
 export GOENV=off GOWORK=off GOTOOLCHAIN=local GOFLAGS=
 export GOPROXY=https://proxy.golang.org GOSUMDB=sum.golang.org
-export GOPRIVATE= GONOPROXY=none GONOSUMDB=none GOINSECURE=
+export GOPRIVATE='' GONOPROXY=none GONOSUMDB=none GOINSECURE=''
 
 builder=packaging/freebsd
 tmp=$(mktemp -d "$RUNNER_TEMP/netdata-freebsd.XXXXXX")
@@ -33,7 +37,8 @@ test ! -e artifacts
 mkdir input
 mkdir -p "$distfiles" "$(dirname "$port")"
 printf 'Verifying the signed source manifest and release identity\n' >&2
-python3 "$builder/release.py" --work "$tmp" --version "$VERSION" --source "$SOURCE_SHA" --expected-digest "${BUILD_SHA256:-}"
+python3 "$builder/release.py" --work "$tmp" --version "$VERSION" --source "$SOURCE_SHA" \
+    --revision "${REVISION:-0}" --expected-digest "${BUILD_SHA256:-}"
 cat input/source.txt
 root=$(sed -n 's/^source_root=//p' input/source.txt)
 pkg_version=$(sed -n 's/^package_version=//p' input/source.txt)
@@ -99,7 +104,7 @@ vm=(qemu-system-x86_64 -accel kvm -cpu host -smp 4 -m 10240
     -drive "if=virtio,file=$tmp/$image,format=qcow2,discard=unmap"
     -drive "if=virtio,file=$tmp/input.tar,format=raw,readonly=on"
     -drive "if=virtio,file=$tmp/output.tar,format=raw"
-    -cdrom "$tmp/seed.iso" -nic user,model=virtio-net-pci -device virtio-rng-pci)
+    -cdrom "$tmp/seed.iso" -nic 'user,model=virtio-net-pci' -device virtio-rng-pci)
 printf '%q ' "${vm[@]}" >&2
 printf '\n' >&2
 start=$SECONDS

@@ -8,6 +8,7 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import release
@@ -19,14 +20,20 @@ COMMIT = "abcd1234" * 5
 class SourceTest(unittest.TestCase):
     def test_identity(self):
         for version, channel, package, root in (
-            ("v2.13.1", "stable", "2.13.1_5", "netdata-v2.13.1"),
+            ("v2.13.1", "stable", "2.13.1", "netdata-v2.13.1"),
             ("v2.13.0-654-nightly", "nightly", "2.13.0.654", "netdata-v2.13.0-654-gabcd1234ab"),
         ):
             with self.subTest(version=version):
                 self.assertEqual(release.identity(version, COMMIT), {
                     "version": version, "channel": channel, "source": COMMIT,
-                    "source_root": root, "package_version": package,
+                    "source_root": root, "package_version": package, "revision": "0",
                 })
+                self.assertEqual(release.identity(version, COMMIT, "1")["package_version"], package + "_1")
+
+    def test_invalid_revision(self):
+        for value in ("", "00", "-1", "4_0", "1\nfoo=bar", "1000000"):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                release.identity("v2.13.1", COMMIT, value)
 
     def test_invalid_identity(self):
         for version, source in (
@@ -62,6 +69,16 @@ class SourceTest(unittest.TestCase):
                     add_entry(archive, f"{root}/packaging/release-info", stamp)
             with self.assertRaises(ValueError):
                 release.dist_identity(path.parent, "nightly")
+
+    def test_published_archive_must_match_trigger(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            (path / "Manifest").write_text(f"netdata-v2.13.1.tar.gz 42 {'a' * 64}\n")
+            with patch.object(release, "fetch") as fetch, patch.object(release, "verify_manifest") as verify:
+                with self.assertRaisesRegex(ValueError, "differs from the triggering Build"):
+                    release.prepare("v2.13.1", COMMIT, path, path, "b" * 64, "0")
+            verify.assert_called_once_with(path)
+            self.assertEqual([call.args[1].name for call in fetch.call_args_list], ["Manifest", "Manifest.sig"])
 
     def test_manifest(self):
         name = "netdata-v2.13.1.tar.gz"
