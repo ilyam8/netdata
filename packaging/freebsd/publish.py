@@ -11,12 +11,13 @@ import subprocess
 import sys
 import tempfile
 import time
+import uuid
 from pathlib import Path
 
+from candidate import ABI, EVIDENCE, encode, record
 from export import verify_package
 from release import checksum
 
-ABI = "FreeBSD:15:amd64"
 METADATA = ("meta", "meta.conf", "data.pkg", "packagesite.pkg")
 PKG = "/usr/local/sbin/pkg-static"
 ENV = {"PATH": "/sbin:/bin:/usr/sbin:/usr/bin:/usr/local/sbin:/usr/local/bin", "LC_ALL": "C"}
@@ -79,37 +80,76 @@ def receipt(directory, public_key, digest):
             "catalog": {name: checksum(regular(directory / name)) for name in METADATA}}
 
 
-def check_signed(directory, version, digest, public_key, work):
+def public_identity(path, *, private=False):
+    # Compare keys independently of PEM whitespace and line endings.
+    flags = ["-pubout"] if private else ["-pubin"]
+    result = subprocess.run(["openssl", "pkey", *flags, "-in", str(path), "-outform", "DER"],
+                            stdin=subprocess.DEVNULL, env=ENV, capture_output=True, timeout=30)
+    require(result.returncode == 0 and result.stdout, "cannot read key identity")
+    return result.stdout
+
+
+def verify_approval(directory, package, root, channel, version, digest, public_key):
+    evidence = directory / "evidence"
+    manifest = regular(evidence / "candidate.json")
+    signature = regular(evidence / "approval.sig")
+    approver = regular(root / "approval.pub")
+    require(public_identity(approver) != public_identity(public_key), "use a separate release approval key")
+    require(manifest.stat().st_size <= 16384, "oversized candidate record")
+    result = subprocess.run(["openssl", "dgst", "-sha256", "-verify", str(approver),
+                             "-signature", str(signature), str(manifest)],
+                            env=ENV, capture_output=True, timeout=30)
+    require(result.returncode == 0, "release approval failed")
+    signed = manifest.read_bytes()
+    data = json.loads(signed)
+    actual = record(evidence, data["package_run"], data["build"], package)
+    require(encode(actual) == signed, "candidate evidence differs from approval")
+    require((actual["channel"], actual["version"], actual["package"]) == (channel, version, digest),
+            "approval does not cover this release")
+
+
+def check_signed(directory, channel, version, digest, public_key, root):
     package = regular(directory / "All" / f"netdata-{version}.pkg")
     require(checksum(package) == digest, "package digest conflict")
     saved = json.loads(regular(directory / "receipt.json").read_text())
     require(saved == receipt(directory, public_key, digest), "catalog or signing identity conflict")
-    verify_catalog(directory, version, digest, public_key, work)
+    verify_approval(directory, package, root, channel, version, digest, public_key)
+    verify_catalog(directory, version, digest, public_key, root)
     return package
 
 
-def stage(root, channel, version, digest, public_key, package, signing_key):
+def stage(root, channel, version, digest, public_key, package, signing_key, approval):
     filename = f"netdata-{version}.pkg"
     require(regular(package).name == filename, f"expected {filename}")
     require(not regular(signing_key).resolve().is_relative_to(root), "keep the signing key outside publisher state")
     require(not signing_key.stat().st_mode & 0o077, "restrict the signing key to its owner")
     target = root / "signed" / channel / version
     target.parent.mkdir(parents=True, exist_ok=True)
-    if target.exists():
-        require(checksum(package) == digest, "input digest mismatch")
-        check_signed(target, version, digest, public_key, root)
-        return "already staged"
     with tempfile.TemporaryDirectory(dir=root) as temporary:
         candidate = Path(temporary) / "candidate"
         (candidate / "All").mkdir(parents=True)
         copy = candidate / "All" / filename
         shutil.copyfile(package, copy)
         require(checksum(copy) == digest, "input digest mismatch")
+        if target.exists():
+            check_signed(target, channel, version, digest, public_key, root)
+        evidence = candidate / "evidence"
+        evidence.mkdir()
+        for name in (*EVIDENCE, "candidate.json"):
+            shutil.copyfile(regular(package.parent / name), evidence / name)
+        shutil.copyfile(regular(approval), evidence / "approval.sig")
+        verify_approval(candidate, copy, root, channel, version, digest, public_key)
+        if target.exists():
+            require(checksum(evidence / "candidate.json") == checksum(target / "evidence/candidate.json"),
+                    "release approval conflict")
+            return "already staged"
+        require(public_identity(signing_key, private=True) == public_identity(public_key),
+                "signing key does not match the catalog public key")
         verify_package(copy, version)
         native("repo", "-q", "-t", "rsa", "-k", str(signing_key), str(candidate))
         data = receipt(candidate, public_key, digest)
         (candidate / "receipt.json").write_text(json.dumps(data, sort_keys=True) + "\n")
-        check_signed(candidate, version, digest, public_key, root)
+        check_signed(candidate, channel, version, digest, public_key, root)
         candidate.rename(target)
     return "staged"
 
@@ -117,109 +157,119 @@ def stage(root, channel, version, digest, public_key, package, signing_key):
 def current(link, channel):
     if not link.is_symlink():
         require(not link.exists(), "unexpected file at channel URL")
-        return "empty"
+        return {"generation": "empty", "version": None, "stamp": 0}
     target = link.readlink()
-    validate_version(channel, target.name)
-    require(target == Path("../../releases") / channel / target.name and link.is_dir(),
-            "invalid live channel link")
-    return target.name
+    generation = target.parent.name
+    require(re.fullmatch("[a-f0-9]{32}", generation)
+            and target == Path("../../releases") / channel / generation / "live"
+            and link.is_dir(), "invalid live channel link")
+    state = json.loads(regular(link.resolve().parent / "state.json").read_text())
+    require(state["generation"] == generation, "generation mismatch")
+    if state["version"] is not None:
+        validate_version(channel, state["version"])
+    return state
 
 
-def activate(root, channel, version, digest, public_key, expected, rollback):
+def activate(root, channel, version, digest, public_key, expected, action, after):
     link = root / "www" / channel / ABI
     previous = current(link, channel)
+    require(previous["generation"] == expected, f"expected {expected}, found {previous['generation']}")
+    if expected != "empty":
+        require(checksum(public_key) == previous["public_key"], "key change requires a trust migration")
+    old = previous["version"]
     signed = root / "signed" / channel
-    releases = root / "releases" / channel
-    target = releases / version
-    pool = releases / "All"
-    require(previous in (expected, version), f"expected {expected}, found {previous}")
-    if previous != version:
-        if previous == "empty":
-            require(not rollback, "no live release to roll back")
-        else:
-            relation = native("version", "-t", version, previous)
-            require(relation == ("<" if rollback else ">"), "unexpected version direction")
-        require(not rollback or (target.is_dir() and (signed / version / "was-active").is_file()),
+    if action in ("withdraw", "restore"):
+        require(old == version and previous["package"] == digest, "expected the current release")
+    elif action == "rollback":
+        require(old and (signed / version / "was-active").is_file(),
                 "rollback requires a previously released version")
+        require(native("version", "-t", version, old) == "<", "unexpected version direction")
+    elif old and old != version:
+        require(native("version", "-t", version, old) == ">", "unexpected version direction")
 
-    package = check_signed(signed / version, version, digest, public_key, root)
-    if previous != "empty":
-        active = json.loads(regular(signed / previous / "receipt.json").read_text())
-        require(active["public_key"] == checksum(public_key), "key change requires a trust migration")
-    # Keep old package URLs valid for clients with cached catalogs across either direction.
-    pool.mkdir(parents=True, exist_ok=True)
-    public = pool / package.name
-    if public.exists():
-        require(regular(public).samefile(package), "immutable package conflict")
-    else:
-        require(not target.exists(), "missing released package")
-        os.link(package, public)
-    if target.exists():
-        require((target / "All").readlink() == Path("../All"), "invalid released package pool")
-        for name in METADATA:
-            require(checksum(regular(target / name)) == checksum(signed / version / name),
-                    f"released {name} has changed")
-        if previous == version:
-            return "already active"
-    else:
-        with tempfile.TemporaryDirectory(dir=root) as temporary:
-            catalog = Path(temporary) / "catalog"
-            catalog.mkdir()
-            (catalog / "All").symlink_to("../All")
+    # Withdrawal must still work when the package or its approval has become unusable.
+    if action != "withdraw":
+        package = check_signed(signed / version, channel, version, digest, public_key, root)
+        if old == version and action == "promote":
+            require(regular(link / "All" / package.name).samefile(package), "immutable package conflict")
             for name in METADATA:
-                shutil.copyfile(signed / version / name, catalog / name)
-            catalog.rename(target)
+                require(checksum(regular(link / name)) == checksum(signed / version / name),
+                        f"released {name} has changed")
+            return "already active"
 
-    # POSIX rename switches the metadata as a unit. HTTP clients use If-Modified-Since
-    # even on rollback, so the new head must be newer than the one it replaces.
-    stamp = int(time.time())
-    if previous != "empty":
-        # A writer can fail after preparing the target but before switching the link.
-        # Only the observed previous head is eligible for a subsequent rollback.
-        (signed / previous / "was-active").touch()
-        stamp = max(stamp, 1 + int(max((link / name).stat().st_mtime for name in METADATA)))
-    for name in METADATA:
-        os.utime(target / name, (stamp, stamp))
+    generation = uuid.uuid4().hex
+    # Each head has its own set of payload links. Only the final rename makes
+    # new URLs visible. A failed attempt can leave an unreachable generation.
+    target = root / "releases" / channel / generation
+    live = target / "live"
+    live.mkdir(parents=True)
+    stamp = max(int(time.time()), previous["stamp"] + 1, after + 1 if action == "restore" else 0)
+    if action != "withdraw":
+        pool = live / "All"
+        pool.mkdir()
+        if old:
+            for entry in (link / "All").iterdir():
+                os.link(regular(entry), pool / entry.name)
+        public = pool / package.name
+        if public.exists():
+            require(public.samefile(package), "immutable package conflict")
+        else:
+            os.link(package, public)
+        for name in METADATA:
+            shutil.copyfile(signed / version / name, live / name)
+            os.utime(live / name, (stamp, stamp))
+    state = dict(generation=generation, version=None if action == "withdraw" else version,
+                 stamp=stamp, public_key=checksum(public_key), package=digest)
+    (target / "state.json").write_bytes(encode(state))
+    if old:
+        # Only a previously observed active release can become a rollback target.
+        (signed / old / "was-active").touch()
     link.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root) as temporary:
         pending = Path(temporary) / "head"
-        pending.symlink_to(Path("../../releases") / channel / version)
+        pending.symlink_to(Path("../../releases") / channel / generation / "live")
         pending.replace(link)
-    return f"activated from {previous}"
+    return f"{action} generation={generation}"
 
 
 def publish(args):
-    validate_version(args.channel, args.version)
-    require(re.fullmatch(r"[a-f0-9]{64}", args.sha256), "expected an independently approved SHA-256")
     root = args.root.resolve()
-    public_key = regular(args.public_key).resolve()
-    root.mkdir(exist_ok=True, parents=True)
     with (root / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        if args.action == "status":
+            return json.dumps(current(root / "www" / args.channel / ABI, args.channel), sort_keys=True)
+        validate_version(args.channel, args.version)
+        require(re.fullmatch(r"[a-f0-9]{64}", args.sha256), "expected an independently approved SHA-256")
+        public_key = regular(args.public_key).resolve()
         common = (root, args.channel, args.version, args.sha256, public_key)
         if args.action == "stage":
             (root / "signed").mkdir(exist_ok=True, mode=0o700)
-            return stage(*common, args.package, args.signing_key)
-        if args.expect != "empty":
-            validate_version(args.channel, args.expect)
-        return activate(*common, args.expect, args.action == "rollback")
+            return stage(*common, args.package, args.signing_key, args.approval)
+        if args.action == "restore":
+            require(0 < args.after < 2**40, "expected last served metadata timestamp")
+        return activate(*common, args.expect, args.action, args.after)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    for action in ("stage", "promote", "rollback"):
+    for action in ("stage", "promote", "rollback", "withdraw", "restore", "status"):
         sub = commands.add_parser(action)
         sub.add_argument("--root", type=Path, required=True, help="trusted private publisher state")
         sub.add_argument("--channel", choices=("stable", "nightly"), required=True)
+        if action == "status":
+            continue
         sub.add_argument("--version", required=True, help="exact pkg version including revision")
         sub.add_argument("--sha256", required=True, help="approved package digest")
         sub.add_argument("--public-key", type=Path, required=True)
         if action == "stage":
             sub.add_argument("--package", type=Path, required=True)
+            sub.add_argument("--approval", type=Path, required=True, help="detached approval of candidate.json")
             sub.add_argument("--signing-key", type=Path, required=True)
         else:
-            sub.add_argument("--expect", required=True, help="expected live pkg version or empty")
+            sub.add_argument("--expect", required=True, help="expected generation from status")
+            sub.add_argument("--after", type=int, required=action == "restore", default=0,
+                             help="highest metadata mtime served before backup recovery")
     args = parser.parse_args()
     try:
         result = publish(args)
@@ -229,7 +279,7 @@ def main():
         sys.exit("pkg operation timed out")
     except (OSError, ValueError, KeyError) as error:
         sys.exit(f"Publication failed. {error}")
-    print(f"{args.channel} {ABI} netdata-{args.version} {args.sha256} {result}")
+    print(result)
 
 
 if __name__ == "__main__":
