@@ -1,0 +1,136 @@
+# Building FreeBSD packages
+
+The [FreeBSD packages workflow](../../.github/workflows/freebsd.yml) builds an unsigned amd64 Agent
+candidate for the FreeBSD 15 ABI. It runs independently of the Linux and Windows jobs. The workflow
+retains a tested package in Actions for 14 days. It does not publish to a repository or install on a firewall.
+
+## Release inputs
+
+The automatic path runs after a successful upstream dispatch of [Build](../../.github/workflows/build.yml).
+The builder uses the default branch recipe, including for a maintenance release cut from an older branch.
+
+1. Find the successful stable or nightly artifact publication job. Read the bounded
+   `packaging/release-info` stamp from that run's `dist-tarball`. The branch head can advance after
+   [Release](../../.github/workflows/release.yml) freezes the source commit.
+2. Fetch `Manifest` and `Manifest.sig` from the exact version under
+   `https://artifacts.netdata.cloud/<channel>/<version>/`. Verify with the pinned Netdata package keyring.
+   Require a single matching entry with the same digest as the triggering run's source archive.
+3. Verify the archive length, SHA-256, root, release stamp and `packaging/version` before using its contents.
+   [release.py](release.py) owns these checks. A successful build of a PR does not trigger a package.
+
+## Rebuild a published version
+
+In **Actions → FreeBSD packages → Run workflow**, select the reviewed recipe ref. Enter the complete
+published version, including the leading `v`, and the 40-character Agent commit from its release stamp.
+For a nightly, the tag in the nightlies repository refers to a different repository. Use the Agent commit.
+
+| Source version | Revision | Candidate |
+|---|---:|---|
+| `v2.13.1` | 0 | `netdata-2.13.1.pkg` |
+| `v2.13.1` | 1 | `netdata-2.13.1_1.pkg` |
+| `v2.13.0-654-nightly` | 0 | `netdata-2.13.0.654.pkg` |
+
+A packaging-only change to a previously distributed version needs a higher revision. An unchanged retry can
+use the same revision. Do not overwrite a published package with different bytes under the same identity.
+A nightly based on an older minor or patch release can sort below the current stable package.
+When Build skips both release publishers, as it does for release candidates and development snapshots,
+the package job is skipped. Missing or inconsistent publisher results fail the checks.
+
+## Build and verification
+
+[build.sh](build.sh) runs on a fresh Ubuntu 24.04 x86-64 runner with KVM. The host prepares both Go modules
+on case-sensitive storage, checks zero-fuzz patch application and stages the verified distfiles. It starts
+a disposable FreeBSD 15.1 ZFS guest with four vCPUs and 10 GiB of RAM. Only public build inputs enter the guest.
+
+- [port.py](port.py) creates the overlay from the verified source layout. Older releases require the
+  system dlib patch. Releases with the Go implementation omit the retired standalone ioping files.
+  The recipe keeps the dashboard, ML, Go, scripts.d and native collectors and excludes python.d.
+- [user-data](user-data) reboots the VM once when a first-boot update changes the installed kernel.
+  [guest.sh](guest.sh) bootstraps signed quarterly packages and builds with Poudriere in test mode.
+  The [queue hook](check-dependencies.sh) allows only `net-mgmt/netdata` to build from source. It checks
+  the names and hashes of the selected binaries against [quarterly.lock](quarterly.lock) before compilation.
+  The guest checks them again after the install test. Compilation uses locally prepared distfiles.
+- A clean clone installs the result. Checks cover package metadata, checksums, dependencies, samples,
+  installed helper permissions, component versions, CLI, dashboard, numeric CPU, RAM and uptime rows,
+  the live API version and shutdown. The jail also replaces the package twice, once with a running,
+  boot-disabled Agent and once with a stopped, boot-enabled Agent. The resulting `service_upgrade=pass`
+  receipt requires both checks. A same-version replacement verifies a PID change independently of version.
+- [export.py](export.py) reads only four expected regular files from the result disk and checks the package
+  digest, QA receipt, ABI, origin, version, prefix and Python exclusion before upload.
+
+Download the run artifact and check `sha256sum -c SHA256` in the extracted directory. The receipt detects
+corruption. It is not a package signature. Inspect the remaining files before reusing a candidate.
+
+| Evidence | Contents |
+|---|---|
+| `source.txt` | Agent and recipe commits, version, revision, archive, toolchain, ports and VM identities |
+| `Manifest`, `Manifest.sig` | Signed upstream **source** manifest and detached signature |
+| `distinfo` | Sizes and SHA-256 values of source, Go vendor tree, SQLite and dashboard archives |
+| `packages.txt` | Dependency package filenames and digests from the Poudriere repository |
+| `qa.txt` | Guest and jail versions, package checks, runtime samples and stage timings |
+
+## Service behavior during direct package upgrades
+
+The package installs a [per-package trigger](overlay/files/netdata-upgrade.ucl.in) and a
+[service helper](overlay/files/pkg-upgrade.in). They run inside the target system after file replacement,
+without kickstart or an OPNsense plugin. An ordinary install script can have its child processes reaped
+by pkg. The trigger checks pkg's per-package upgrade flag and restricts service actions to live installs.
+
+| Before a normal `pkg upgrade netdata` or local `pkg install ./netdata-….pkg` | With the default pkg settings |
+|---|---|
+| Fresh install | Leave the service stopped and disabled by default |
+| Running under rc, even if disabled at boot | Restart with `service netdata onerestart`, check for a new PID, CLI pong and the installed version |
+| Stopped, even if enabled at boot | Leave it stopped |
+
+Boot settings are never rewritten. The check uses the local CLI so custom web ports work. Treat forced
+reinstallation as a replacement. A repository upgrade still requires pkg to select a newer package.
+
+- With `HANDLE_RC_SCRIPTS=yes`, pkg owns service actions and can start a stopped, enabled service.
+  The helper reads the standard pkg configuration and inherited overrides via `pkg-static config`.
+  A separate configuration file passed only to the outer command with `-C` may differ.
+- This requires normal live package transactions with scripts, per-package triggers and pkg installed
+  inside the target. The helper also checks `PKG_TRIGGERS_ENABLE` because pkg 2.8.4 can still invoke
+  per-package triggers when disabled. For `pkg -r`, `pkg -c`, disabled scripts or triggers, or `pkg add`,
+  verify the service separately. Disable scripts for an externally entered chroot, which lacks the
+  `pkg -c` marker. When the os-netdata template is present the helper defers to the plugin. This does not
+  prevent the package manager from replacing a vendor package.
+- A trigger error can leave the package installed and pkg can still exit successfully. Check
+  `service netdata onestatus`, `netdatacli ping` and `netdatacli version` against `netdata -v`.
+  Review the Agent logs and configuration before retrying `service netdata onerestart` for a service
+  that was running. Verify the live version independently in any installer.
+
+## Maintenance and failure diagnosis
+
+- Run `python3 -m unittest discover -s packaging/freebsd/tests` at the repository root with Python 3.12+
+  and tar. Run actionlint on the workflow, Bash syntax checks on the host script and sh syntax checks on
+  the guest scripts. PRs run unit and syntax checks. Test both release channels on real hosted runners after
+  changing the recipe, VM or toolchain.
+- If KVM is unavailable, retry on a new runner. Install QEMU before granting the runner access to the
+  device. The guest checks the installed and running kernels before starting Poudriere.
+- A signature, checksum or release identity failure blocks the build. Verify the published version and
+  review key rotation independently before changing the keyring pin. If the triggering artifact has
+  expired, use the manual path with the exact source identity.
+- Update the ports commit and archive SHA-256 together. Check the VM digest, Go version and dashboard pin
+  in the host script and workflow, the ports digest in the guest, and the SQLite pin against the release's
+  CMake module. The ports baseline is [freebsd/freebsd-ports at 55f1a4e](https://github.com/freebsd/freebsd-ports/tree/55f1a4e580a762f9c68eaa6fd6ad8dccf708e9a5/net-mgmt/netdata).
+- The jail baseline is `15.1-RELEASE-p8`. Review changes in `guest.sh` as FreeBSD updates the base system.
+  First-boot guest updates can differ from the jail. A repeatable build does not guarantee identical bytes.
+- Quarterly mirrors rotate packages. If the source queue expands, check the ports snapshot against the
+  available binaries. For a dependency mismatch, compare the `NETDATA_FREEBSD_DEP` lines with the signed
+  quarterly catalog before updating the lock. Keep one row per archive sorted by filename in the C locale.
+  Use `common` for both builds and `dlib` for the extra dependencies when the source uses system dlib.
+  Review both profiles and retest after changes. Older builds require access to the pinned binaries.
+
+## Publication boundary
+
+Use the [standalone publisher](REPOSITORY.md) to stage, sign, verify and activate a single approved
+candidate on a FreeBSD origin. The build jobs have no signing credentials or publication step.
+
+Before distribution, qualify the exact digest on the supported systems and review the privileged helpers,
+dashboard redistribution terms, bundled inputs, hardening and upgrade behavior. On OPNsense, the vendor
+plugin regenerates the Agent configuration and service flag. The build job cannot qualify that integration.
+[Issue 25596](https://github.com/netdata/netdata/issues/25596) tracks deployment and repository work.
+
+## Place in the documentation set
+
+This maintainer guide is the FreeBSD build reference for the repository's `packaging-native-packages` skill.
