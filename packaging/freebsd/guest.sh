@@ -222,21 +222,14 @@ Poudriere: {
 REPO
 HOOK
 
-# Check the resolved queue immediately before Poudriere starts compilation.
-cat > "$hooks/build_queue.sh" <<'HOOK'
-set -eu
-[ "$1" = start ] || exit 0
-queue=$(cat "$LOG/.poudriere.ports.tobuild")
-printf 'Source build queue\n%s\n' "$queue" >&2
-if [ "$queue" != net-mgmt/netdata ]; then
-    printf 'Quarterly binaries do not cover the pinned build dependencies.\n' >&2
-    exit 1
-fi
-HOOK
+cp "$input/check-dependencies.sh" "$hooks/build_queue.sh"
+cp "$input/expected.txt" "$hooks/"
 
 run create-build-jail poudriere -N -e "$conf" jail -c -j freebsd151 -v "$release" -a amd64 -m http
 run build-jail-version poudriere -N -e "$conf" jail -l
 cat "$log_dir/build-jail-version.log" >> "$results/qa.txt"
+jail_version=$(awk '$1 == "freebsd151" { print $2 }' "$log_dir/build-jail-version.log")
+[ "$jail_version" = 15.1-RELEASE-p8 ] || die "Review the changed build jail baseline: $jail_version."
 run register-ports poudriere -N -e "$conf" ports -c -p quarterly -m null -M "$work/ports"
 
 # Seed pkg from the signed repository. Poudriere needs this local bootstrap
@@ -350,7 +343,9 @@ for archive in "$repo"/All/*.pkg; do
     digest=$(sha256 -q "$archive")
     printf '%s %s\n' "${archive##*/}" "$digest"
 done > "$results/packages.txt"
-[ -s "$results/packages.txt" ] || die "No dependency packages found."
+cmp -s "$results/packages.txt" "$hooks/selected.txt" || die "Dependency set changed after the build queue check."
+cmp -s "$results/packages.txt" "$input/expected.txt" || die "Dependency set differs from quarterly.lock."
+printf 'dependency_lock=pass\n' >> "$results/qa.txt"
 run stage-package cp "$package" "$results/netdata.pkg"
 sha256 -q "$results/netdata.pkg" > "$results/SHA256"
 cat "$work/stages.txt" >> "$results/qa.txt"

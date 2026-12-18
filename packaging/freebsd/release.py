@@ -40,11 +40,12 @@ def identity(version, source, revision="0"):
 
 
 def published_channel(jobs):
-    channels = [ch for ch in ("stable", "nightly")
-                if f"Publish {ch.title()} Release Artifacts" in jobs]
-    if len(channels) != 1:
-        raise ValueError("expected exactly one successful release publisher in Build")
-    return channels[0]
+    states = {ch: jobs.get(f"Publish {ch.title()} Release Artifacts") for ch in ("stable", "nightly")}
+    if set(states.values()) == {"skipped"}:
+        return None  # Development and release-candidate dispatches do not publish these artifacts.
+    if set(states.values()) != {"success", "skipped"}:
+        raise ValueError("unexpected release publisher results in Build")
+    return next(ch for ch, state in states.items() if state == "success")
 
 
 def dist_identity(dist, channel):
@@ -72,9 +73,13 @@ def resolve_build(run_id, dist):
         raise ValueError("invalid Build run")
     jobs = subprocess.check_output([
         "gh", "api", "--paginate", f"repos/netdata/netdata/actions/runs/{run_id}/jobs?per_page=100",
-        "--jq", '.jobs[] | select(.conclusion == "success") | .name',
+        "--jq", '.jobs[] | select(.name | endswith("Release Artifacts")) | [.name, .conclusion] | @tsv',
     ], text=True).splitlines()
-    return dist_identity(dist, published_channel(jobs))
+    channel = published_channel(dict(line.split("\t") for line in jobs))
+    if channel is None:
+        print("Build skipped both release publishers. No FreeBSD package requested.", file=sys.stderr)
+        return {}
+    return dist_identity(dist, channel)
 
 
 def manifest_entry(manifest, filename):

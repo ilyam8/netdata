@@ -33,7 +33,8 @@ For a nightly, the tag in the nightlies repository refers to a different reposit
 A packaging-only change to a previously distributed version needs a higher revision. An unchanged retry can
 use the same revision. Do not overwrite a published package with different bytes under the same identity.
 A nightly based on an older minor or patch release can sort below the current stable package.
-Release candidates and development snapshots are outside this workflow.
+When Build skips both release publishers, as it does for release candidates and development snapshots,
+the package job is skipped. Missing or inconsistent publisher results fail the checks.
 
 ## Build and verification
 
@@ -46,7 +47,9 @@ a disposable FreeBSD 15.1 ZFS guest with four vCPUs and 10 GiB of RAM. Only publ
   The recipe keeps the dashboard, ML, Go, scripts.d and native collectors and excludes python.d.
 - [user-data](user-data) reboots the VM once when a first-boot update changes the installed kernel.
   [guest.sh](guest.sh) bootstraps signed quarterly packages and builds with Poudriere in test mode.
-  Only `net-mgmt/netdata` can enter the source build queue. Compilation uses locally prepared distfiles.
+  The [queue hook](check-dependencies.sh) allows only `net-mgmt/netdata` to build from source. It checks
+  the names and hashes of the selected binaries against [quarterly.lock](quarterly.lock) before compilation.
+  The guest checks them again after the install test. Compilation uses locally prepared distfiles.
 - A clean clone installs the result. Checks cover package metadata, checksums, dependencies, samples,
   installed helper permissions, component versions, CLI, dashboard, numeric CPU, RAM and uptime rows,
   the live API version and shutdown. The rc service defaults to disabled.
@@ -68,7 +71,7 @@ corruption. It is not a package signature. Inspect the remaining files before re
 
 - Run `python3 -m unittest discover -s packaging/freebsd/tests` at the repository root with Python 3.12+
   and tar. Run actionlint on the workflow, Bash syntax checks on the host script and sh syntax checks on
-  both guest scripts. PRs run the local checks. Test both release channels on real hosted runners after
+  the guest scripts. PRs run unit and syntax checks. Test both release channels on real hosted runners after
   changing the recipe, VM or toolchain.
 - If KVM is unavailable, retry on a new runner. Install QEMU before granting the runner access to the
   device. The guest checks the installed and running kernels before starting Poudriere.
@@ -78,10 +81,13 @@ corruption. It is not a package signature. Inspect the remaining files before re
 - Update the ports commit and archive SHA-256 together. Check the VM digest, Go version and dashboard pin
   in the host script and workflow, the ports digest in the guest, and the SQLite pin against the release's
   CMake module. The ports baseline is [freebsd/freebsd-ports at 55f1a4e](https://github.com/freebsd/freebsd-ports/tree/55f1a4e580a762f9c68eaa6fd6ad8dccf708e9a5/net-mgmt/netdata).
-- The quarterly binary catalog and first-boot system updates can change. Inspect the recorded dependencies
-  and guest versions when comparing builds. An expanded source queue usually means the ports snapshot and
-  available binaries no longer agree. Do not enable a shared cache without authenticating restored archives.
-  A repeatable source selection does not guarantee byte-identical packages.
+- The jail baseline is `15.1-RELEASE-p8`. Review changes in `guest.sh` as FreeBSD updates the base system.
+  First-boot guest updates can differ from the jail. A repeatable build does not guarantee identical bytes.
+- Quarterly mirrors rotate packages. If the source queue expands, check the ports snapshot against the
+  available binaries. For a dependency mismatch, compare the `NETDATA_FREEBSD_DEP` lines with the signed
+  quarterly catalog before updating the lock. Keep one row per archive sorted by filename in the C locale.
+  Use `common` for both builds and `dlib` for the extra dependencies when the source uses system dlib.
+  Review both profiles and retest after changes. Older builds require access to the pinned binaries.
 
 ## Publication boundary
 

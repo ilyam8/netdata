@@ -48,6 +48,12 @@ src="$tmp/source/$root"
 printf 'Preparing the FreeBSD overlay and checking patches\n' >&2
 sqlite_pin=$(python3 "$builder/port.py" "$src" "$port" "$VERSION" "$pkg_version")
 read -r sqlite sqlite_sha <<< "$sqlite_pin"
+cp "$builder/check-dependencies.sh" input/
+profile=common
+if [[ -f "$port/files/patch-packaging_cmake_Modules_NetdataDlib.cmake" ]]; then profile=dlib; fi
+awk -v profile="$profile" '$1 == "common" || $1 == profile { print $2, $3 }' \
+    "$builder/quarterly.lock" > input/expected.txt
+test -s input/expected.txt
 for patch_file in "$port"/files/patch-*; do
     patch --directory="$src" --strip=0 --fuzz=0 --batch --forward --dry-run < "$patch_file"
 done
@@ -88,6 +94,7 @@ fetch "$release/$image.xz" "$tmp/$image.xz" "$image_sha"
 {
     printf 'recipe=%s\ngo=%s\nports=%s\nports_sha256=%s\n' "$(git rev-parse HEAD)" "$(go env GOVERSION)" "$ports" "$ports_sha"
     printf 'image=%s\nimage_sha256=%s\n' "$image.xz" "$image_sha"
+    printf 'dependency_profile=%s\n' "$profile"
 } >> input/source.txt
 
 printf 'Creating the VM boot, read-only input and empty result disks\n' >&2

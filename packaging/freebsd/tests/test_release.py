@@ -46,9 +46,11 @@ class SourceTest(unittest.TestCase):
     def test_publisher(self):
         stable = "Publish Stable Release Artifacts"
         nightly = "Publish Nightly Release Artifacts"
-        self.assertEqual(release.published_channel([stable, "Create Release Draft"]), "stable")
-        self.assertEqual(release.published_channel([nightly]), "nightly")
-        for jobs in ([stable, nightly], [], ["Create Release Draft"]):
+        self.assertEqual(release.published_channel({stable: "success", nightly: "skipped"}), "stable")
+        self.assertEqual(release.published_channel({nightly: "success", stable: "skipped"}), "nightly")
+        self.assertIsNone(release.published_channel({stable: "skipped", nightly: "skipped"}))
+        for jobs in ({stable: "success", nightly: "success"}, {}, {stable: "skipped"},
+                     {nightly: "failure", stable: "skipped"}):
             with self.assertRaises(ValueError):
                 release.published_channel(jobs)
 
