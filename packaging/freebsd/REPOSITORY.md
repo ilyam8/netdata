@@ -154,6 +154,13 @@ Keep withdrawn channels offline and drain all queued actions, including initial 
 `empty`. If a backup predates a release, reconcile the missing immutable identities and cached URLs
 from the independent archive before resuming. Never silently reissue a version with different bytes.
 
+For example, a backup can contain a signed newer package that was first promoted after the snapshot.
+On the isolated restore, verify that exact package and approval with `stage`, promote it offline, then
+roll back to the intended earlier version. Each action needs its own observed generation. This leaves both
+package links available. Test an unrefreshed client holding the newer catalog against the same repository
+URL, then refresh it normally and fetch the earlier release. Changing the URL can cause pkg to rebuild
+its database and invalidate the cache test. Never use this procedure to re-expose a withdrawn release.
+
 ## Changing trust
 
 For a planned rotation, stage independently approved releases in a new private root signed by the
