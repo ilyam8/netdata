@@ -36,6 +36,17 @@ def verify_package(package, package_version):
         raise ValueError("unexpected Python runtime dependency")
 
 
+def verify_qa(destination, package_version, version):
+    qa = (destination / "qa.txt").read_text().splitlines()
+    required = ("qa=pass", f"release={version}", f"live_version={version}",
+                f"package_version={package_version}", "helper_permissions=pass", "python_d=absent",
+                "service_upgrade=pass", "service_removal=pass", "integrity=pass", "dependency_lock=pass")
+    for expected in required:
+        field = expected.partition("=")[0] + "="
+        if [row for row in qa if row.startswith(field)] != [expected]:
+            raise ValueError(f"guest QA is missing or inconsistent for {field[:-1]}")
+
+
 def export(disk, destination, package_version, version):
     if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){2,3}(?:_[0-9]+)?", package_version):
         raise ValueError("invalid package version")
@@ -46,12 +57,7 @@ def export(disk, destination, package_version, version):
     receipt = destination / "SHA256"
     if receipt.read_bytes() != f"{digest}\n".encode():
         raise ValueError("the exported package differs from the guest checksum")
-    qa = (destination / "qa.txt").read_text().splitlines()
-    required = ("qa=pass", f"release={version}", f"live_version={version}",
-                f"package_version={package_version}", "helper_permissions=pass", "python_d=absent",
-                "service_upgrade=pass")
-    if any(qa.count(line) != 1 for line in required):
-        raise ValueError("guest QA is missing or does not match the requested release")
+    verify_qa(destination, package_version, version)
     verify_package(package, package_version)
     target = destination / f"netdata-{package_version}.pkg"
     package.rename(target)

@@ -6,10 +6,16 @@ retains a tested package in Actions for 14 days. It does not publish to a reposi
 
 ## Release inputs
 
-The automatic path runs after a successful upstream dispatch of [Build](../../.github/workflows/build.yml).
+Automatic builds are **off by default**. PR checks, manual dispatches and reusable workflow calls remain
+available without activation. After release engineering approves the input licenses, privileged helpers and
+artifact retention, set the repository variable `FREEBSD_AUTO_BUILD` to exactly `true` to qualify automatic
+runs from successful upstream dispatches of [Build](../../.github/workflows/build.yml). Clear it to stop new
+automatic jobs and separately cancel any already queued. Signing and promotion are independent operations.
 The builder uses the default branch recipe, including for a maintenance release cut from an older branch.
 
-1. Find the successful stable or nightly artifact publication job. Read the bounded
+1. Look up the triggering run and attempt, including the distribution job and the successful stable or nightly
+   publisher. Reject superseded attempts. A partial rerun may reuse a successful distribution job. Require
+   one unexpired `dist-tarball` created during that job and download it by artifact ID. Read the bounded
    `packaging/release-info` stamp from that run's `dist-tarball`. The branch head can advance after
    [Release](../../.github/workflows/release.yml) freezes the source commit.
 2. Fetch `Manifest` and `Manifest.sig` from the exact version under
@@ -39,8 +45,8 @@ the package job is skipped. Missing or inconsistent publisher results fail the c
 ## Build and verification
 
 [build.sh](build.sh) runs on a fresh Ubuntu 24.04 x86-64 runner with KVM. The host prepares both Go modules
-on case-sensitive storage, checks zero-fuzz patch application and stages the verified distfiles. It starts
-a disposable FreeBSD 15.1 ZFS guest with four vCPUs and 10 GiB of RAM. Only public build inputs enter the guest.
+on case-sensitive storage (Go imports both `Microsoft` and `microsoft`), checks zero-fuzz patch application
+and stages the verified distfiles. It starts a disposable FreeBSD 15.1 ZFS guest with four vCPUs and 10 GiB of RAM. Only public build inputs enter the guest.
 
 - [port.py](port.py) creates the overlay from the verified source layout. Older releases require the
   system dlib patch. Releases with the Go implementation omit the retired standalone ioping files.
@@ -55,14 +61,21 @@ a disposable FreeBSD 15.1 ZFS guest with four vCPUs and 10 GiB of RAM. Only publ
   the live API version and shutdown. The jail also replaces the package twice, once with a running,
   boot-disabled Agent and once with a stopped, boot-enabled Agent. The resulting `service_upgrade=pass`
   receipt requires both checks. A same-version replacement verifies a PID change independently of version.
+  Require a zero exit and **empty output** from `pkg check -qnds netdata` before and after replacement.
+  FreeBSD pkg 2.9.2 can report a missing dependency and library with a successful exit. Finally start the Agent,
+  delete the package and verify that the package, daemon and collectors are gone.
 - [export.py](export.py) reads only four expected regular files from the result disk and checks the package
   digest, QA receipt, ABI, origin, version, prefix and Python exclusion before upload.
+- [candidate.py](candidate.py) records the package SHA-256, ABI, channel, source and recipe commits, package run
+  and attempt, upstream Build run, attempt and distribution artifact ID when triggered, and evidence hashes.
+  Manual selections have no associated Build attempt. The approval procedure is in [REPOSITORY.md](REPOSITORY.md).
 
 Download the run artifact and check `sha256sum -c SHA256` in the extracted directory. The receipt detects
 corruption. It is not a package signature. Inspect the remaining files before reusing a candidate.
 
 | Evidence | Contents |
 |---|---|
+| `candidate.json` | Exact candidate and evidence to authorize independently |
 | `source.txt` | Agent and recipe commits, version, revision, archive, toolchain, ports and VM identities |
 | `Manifest`, `Manifest.sig` | Signed upstream **source** manifest and detached signature |
 | `distinfo` | Sizes and SHA-256 values of source, Go vendor tree, SQLite and dashboard archives |
@@ -99,10 +112,20 @@ reinstallation as a replacement. A repository upgrade still requires pkg to sele
   Review the Agent logs and configuration before retrying `service netdata onerestart` for a service
   that was running. Verify the live version independently in any installer.
 
+## Direct removal
+
+On a live FreeBSD system with the default pkg configuration and scripts enabled, the
+[pre-deinstall hook](overlay/pkg-pre-deinstall) asks rc to stop a running Agent before its files disappear.
+A package replacement leaves this to the upgrade trigger. The removal hook also leaves explicit
+`HANDLE_RC_SCRIPTS=yes` policy to pkg. It preserves modified configuration, persistent data and boot settings.
+An enabled service can start on a subsequent boot after reinstallation. Older packages lack the hook.
+Stop the Agent manually before removing an older package or disabling scripts. A script error can still
+leave files removed. Check for remaining Agent and collector processes independently of the exit status.
+
 ## Maintenance and failure diagnosis
 
-- Run `python3 -m unittest discover -s packaging/freebsd/tests` at the repository root with Python 3.12+
-  and tar. Run actionlint on the workflow, Bash syntax checks on the host script and sh syntax checks on
+- Run `python3 -m unittest discover -s packaging/freebsd/tests` at the repository root with Python 3.12+,
+  tar and OpenSSL. Run actionlint on the workflow, Bash syntax checks on the host script and sh syntax checks on
   the guest scripts. PRs run unit and syntax checks. Test both release channels on real hosted runners after
   changing the recipe, VM or toolchain.
 - If KVM is unavailable, retry on a new runner. Install QEMU before granting the runner access to the
@@ -125,6 +148,11 @@ reinstallation as a replacement. A repository upgrade still requires pkg to sele
 
 Use the [standalone publisher](REPOSITORY.md) to stage, sign, verify and activate a single approved
 candidate on a FreeBSD origin. The build jobs have no signing credentials or publication step.
+
+The tested profile is FreeBSD 15.1-RELEASE-p8 amd64 with pkg 2.9.2. The broader ABI string alone does
+not establish compatibility with every 15.x host. For a jail, image, ports or quarterly refresh, obtain the
+new signed catalog in an empty database, verify both dependency profiles and archive hashes, update the pins
+together, and rerun both builds and clean-jail checks. Preserve the approved inputs before mirrors rotate.
 
 Before distribution, qualify the exact digest on the supported systems and review the privileged helpers,
 dashboard redistribution terms, bundled inputs, hardening and upgrade behavior. On OPNsense, the vendor

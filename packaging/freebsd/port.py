@@ -35,7 +35,7 @@ def build_port(source: Path, output: Path, version: str, package_version: str) -
 
     output.mkdir()
     shutil.copytree(OVERLAY / "files", output / "files")
-    for name in ("Makefile", "pkg-descr", "pkg-message"):
+    for name in ("Makefile", "pkg-descr", "pkg-message", "pkg-pre-deinstall"):
         shutil.copyfile(OVERLAY / name, output / name)
 
     # Select compatibility changes by the actual source layout. Newer releases

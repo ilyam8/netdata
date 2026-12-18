@@ -18,6 +18,38 @@ COMMIT = "abcd1234" * 5
 
 
 class SourceTest(unittest.TestCase):
+    def test_select_attempt_and_artifact(self):
+        run = dict(id=555, run_attempt=3, event="workflow_dispatch", conclusion="success",
+                   path=".github/workflows/build.yml", head_repository={"full_name": "netdata/netdata"})
+        dist = dict(name="Build Distribution Tarball", conclusion="success", started_at="2026-12-17T00:44:25Z",
+                    completed_at="2026-12-17T00:45:50Z", run_attempt=3)
+        jobs = [dist, dict(name="Publish Nightly Release Artifacts", conclusion="success", run_attempt=3),
+                dict(name="Publish Stable Release Artifacts", conclusion="skipped", run_attempt=3)]
+        archive = dict(id=123, name="dist-tarball", expired=False, created_at="2026-12-17T00:45:48Z")
+        for enabled in ("", "false", "0"):
+            self.assertFalse(release.eligible(run, "netdata/netdata", enabled))
+        for override in (dict(event="pull_request"), dict(head_repository={"full_name": "fork/source"}),
+                         dict(conclusion="failure"), dict(path=".github/workflows/other.yml")):
+            self.assertFalse(release.eligible(run | override, "netdata/netdata", "true"))
+        self.assertFalse(release.eligible(run, "fork/source", "true"))
+        self.assertTrue(release.eligible(run, "netdata/netdata", "true"))
+        self.assertEqual(release.selection(run, jobs, [archive]), {"channel": "nightly", "artifact": 123})
+        skipped = [dist, jobs[1] | dict(conclusion="skipped"), jobs[2]]
+        self.assertEqual(release.selection(run, skipped, []), {})
+        for bad in ([], [archive, archive], [archive | dict(created_at="2026-12-16T00:00:00Z")],
+                    [archive | dict(expired=True)]):
+            with self.assertRaises(ValueError):
+                release.selection(run, jobs, bad)
+        for bad in (jobs + [dist], jobs[1:], [dist | dict(run_attempt=2), *jobs[1:]]):
+            with self.assertRaises(ValueError):
+                release.selection(run, bad, [archive])
+
+    def test_reject_superseded_build_before_download(self):
+        with patch.object(release, "api", return_value=[dict(run_attempt=4)]) as call:
+            with self.assertRaisesRegex(ValueError, "superseded"):
+                release.select_build(dict(id=555, run_attempt=3))
+        call.assert_called_once_with("555")
+
     def test_identity(self):
         for version, channel, package, root in (
             ("v2.13.1", "stable", "2.13.1", "netdata-v2.13.1"),
@@ -127,7 +159,8 @@ class ExportTest(unittest.TestCase):
         self.disk = Path(tmp.name) / "output.tar"
         self.target = self.disk.parent / "result"
         self.qa = (b"release=v2.13.1\npackage_version=2.13.1_5\nlive_version=v2.13.1\n"
-                   b"helper_permissions=pass\npython_d=absent\nservice_upgrade=pass\nqa=pass\n")
+                   b"helper_permissions=pass\npython_d=absent\nservice_upgrade=pass\n"
+                   b"service_removal=pass\nintegrity=pass\ndependency_lock=pass\nqa=pass\n")
 
     def run_export(self, *, abi="FreeBSD:15:amd64", digest=None, extra=None):
         data = io.BytesIO()

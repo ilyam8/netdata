@@ -3,6 +3,8 @@
 
 import argparse
 import hashlib
+import json
+import os
 import re
 import subprocess
 import sys
@@ -68,18 +70,53 @@ def dist_identity(dist, channel):
     return info
 
 
-def resolve_build(run_id, dist):
-    if not re.fullmatch(r"[1-9][0-9]*", run_id):
-        raise ValueError("invalid Build run")
-    jobs = subprocess.check_output([
-        "gh", "api", "--paginate", f"repos/netdata/netdata/actions/runs/{run_id}/jobs?per_page=100",
-        "--jq", '.jobs[] | select(.name | endswith("Release Artifacts")) | [.name, .conclusion] | @tsv',
-    ], text=True).splitlines()
-    channel = published_channel(dict(line.split("\t") for line in jobs))
-    if channel is None:
-        print("Build skipped both release publishers. No FreeBSD package requested.", file=sys.stderr)
+def eligible(run, repository, enabled):
+    return (enabled == "true" and repository == "netdata/netdata"
+            and (run.get("head_repository") or {}).get("full_name") == repository
+            and run.get("event") == "workflow_dispatch" and run.get("conclusion") == "success"
+            and run.get("path") == ".github/workflows/build.yml")
+
+
+def api(path):
+    data = subprocess.check_output([
+        "gh", "api", "--paginate", "--slurp", f"repos/netdata/netdata/actions/runs/{path}",
+    ], text=True, timeout=90)
+    return json.loads(data)
+
+
+def selection(run, jobs, artifacts):
+    def job(name):
+        matches = [j for j in jobs if j["name"] == name]
+        if len(matches) != 1 or matches[0]["run_attempt"] != run["run_attempt"]:
+            raise ValueError(f"missing, ambiguous or stale Build job: {name}")
+        return matches[0]
+
+    names = ("Publish Stable Release Artifacts", "Publish Nightly Release Artifacts")
+    channel = published_channel({name: job(name)["conclusion"] for name in names})
+    if not channel:
         return {}
-    return dist_identity(dist, channel)
+    # Partial retries can reuse a successful dist job. Match its actual time
+    # interval in the selected attempt, not the time the rerun was dispatched.
+    dist = job("Build Distribution Tarball")
+    archives = [a for a in artifacts if a["name"] == "dist-tarball"]
+    if (dist["conclusion"] != "success" or len(archives) != 1 or archives[0]["expired"]
+            or not dist["started_at"] <= archives[0]["created_at"] <= dist["completed_at"]
+            or not re.fullmatch(r"[1-9][0-9]*", str(archives[0]["id"]))):
+        raise ValueError("missing, stale or ambiguous distribution artifact")
+    return {"channel": channel, "artifact": archives[0]["id"]}
+
+
+def select_build(run):
+    run_id, attempt = str(run["id"]), str(run["run_attempt"])
+    if not all(re.fullmatch(r"[1-9][0-9]*", v) for v in (run_id, attempt)):
+        raise ValueError("invalid Build identity")
+    current, = api(run_id)
+    if current["run_attempt"] != run["run_attempt"] or current.get("conclusion") != "success":
+        raise ValueError("Build attempt superseded or incomplete")
+    jobs = api(f"{run_id}/attempts/{attempt}/jobs?per_page=100")
+    artifacts = api(f"{run_id}/artifacts?name=dist-tarball&per_page=100")
+    return selection(run, [j for page in jobs for j in page["jobs"]],
+                     [a for page in artifacts for a in page["artifacts"]])
 
 
 def manifest_entry(manifest, filename):
@@ -165,7 +202,8 @@ def prepare(version, source, work, inputs, expected_digest, revision):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", default="")
-    parser.add_argument("--build-run", default="")
+    parser.add_argument("--select-build", action="store_true")
+    parser.add_argument("--channel", choices=("stable", "nightly"))
     parser.add_argument("--source", default="")
     parser.add_argument("--revision", default="0")
     parser.add_argument("--dist", type=Path)
@@ -173,10 +211,15 @@ if __name__ == "__main__":
     parser.add_argument("--work", type=Path)
     args = parser.parse_args()
     try:
-        if args.work:
+        if args.select_build:
+            run = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())["workflow_run"]
+            if eligible(run, os.environ["GITHUB_REPOSITORY"], os.environ.get("FREEBSD_AUTO_BUILD")):
+                for key, value in select_build(run).items():
+                    print(f"{key}={value}")
+        elif args.work:
             prepare(args.version, args.source, args.work.resolve(), Path("input"), args.expected_digest, args.revision)
         else:
-            resolved = (resolve_build(args.build_run, args.dist) if args.build_run
+            resolved = (dist_identity(args.dist, args.channel) if args.channel
                         else identity(args.version, args.source, args.revision))
             for key, value in resolved.items():
                 print(f"{key}={value}")

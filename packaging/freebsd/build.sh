@@ -145,3 +145,5 @@ python3 "$builder/export.py" "$tmp/output.tar" "$pkg_version" "$VERSION"
 cp input/source.txt "$port/distinfo" "$tmp/Manifest" "$tmp/Manifest.sig" artifacts/
 cat artifacts/qa.txt
 (cd artifacts && sha256sum --check --strict SHA256)
+printf 'Recording the package, release attempts and QA evidence\n' >&2
+python3 "$builder/candidate.py" artifacts

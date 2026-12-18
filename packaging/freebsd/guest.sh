@@ -106,6 +106,15 @@ check_helper() {
         die "Unexpected owner or mode for $1."
 }
 
+check_integrity() {
+    # pkg 2.9.2 can list missing dependencies and still return success.
+    run "$1" pkg-static -j "$smoke" check -qnds netdata
+    if [ -s "$log_dir/$1.log" ]; then
+        tail -n 20 "$log_dir/$1.log" >&2
+        die "Netdata package integrity diagnostics during $1."
+    fi
+}
+
 check_stopped() {
     local status=0
     jexec "$smoke" service netdata onestatus > "$log_dir/$1.log" 2>&1 || status=$?
@@ -284,8 +293,7 @@ if grep -Eq '^(cmake.*|go[0-9]*|ninja|gmake|poudriere|python[0-9]*|py[0-9]+-.*)$
 fi
 run runtime-metadata pkg-static -j "$smoke" query '%n-%v %o %q' netdata
 [ "$(cat "$log_dir/runtime-metadata.log")" = "$metadata" ] || die "Unexpected installed package metadata."
-run check-dependencies pkg-static -j "$smoke" check -dn netdata
-run check-checksums pkg-static -j "$smoke" check -s netdata
+check_integrity check-installed
 run check-metadata pkg-static -j "$smoke" check -m netdata
 
 check_sample etc/netdata/netdata.conf.sample etc/netdata/netdata.conf
@@ -373,7 +381,21 @@ echo 'netdata_enable="YES"' > "$smoke_root/etc/rc.conf.d/netdata"
 run replace-stopped pkg-static -j "$smoke" -R /etc/build-repos install -Ufy -r NetdataBuild "/build-repo/All/netdata-$package_version.pkg"
 run still-enabled jexec "$smoke" service netdata enabled
 check_stopped stopped-upgrade
-printf 'service_upgrade=pass\n' >> "$results/qa.txt"
+check_integrity check-replaced
+printf '%s\n' 'service_upgrade=pass' 'integrity=pass' >> "$results/qa.txt"
+
+run start-before-removal jexec "$smoke" service netdata start
+run before-removal-status jexec "$smoke" service netdata onestatus
+run direct-removal pkg-static -j "$smoke" -R /etc/build-repos delete -y netdata
+run after-removal pkg-static -j "$smoke" query -a '%n'
+if grep -Fxq netdata "$log_dir/after-removal.log"; then
+    die "Netdata is still installed after deletion."
+fi
+run remaining-processes jexec "$smoke" ps -ax -o comm=
+if grep -Eq '^(netdata|go\.d\.plugin|scripts\.d\.plugin|apps\.plugin)$' "$log_dir/remaining-processes.log"; then
+    die "Netdata processes survived package deletion."
+fi
+printf 'service_removal=pass\n' >> "$results/qa.txt"
 run remove-smoke-jail jail -r "$smoke"
 unset smoke_started
 run unmount-test-repo umount "$smoke_root/build-repo"
