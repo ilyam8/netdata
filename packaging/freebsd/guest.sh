@@ -344,6 +344,13 @@ for chart in system.cpu system.ram system.uptime; do
 done
 # Replacing the same archive exercises pkg's upgrade path even for the first
 # build of a release. Require a new process, even when the version is unchanged.
+helper=/usr/local/libexec/netdata/pkg-upgrade
+# Older pkg versions call per-package triggers even on opt-out.
+run triggers-disabled jexec "$smoke" env PKG_TRIGGERS_ENABLE=no "$helper"
+run rc-opt-in jexec "$smoke" env HANDLE_RC_SCRIPTS=yes "$helper"
+run unchanged-status jexec "$smoke" service netdata onestatus
+cmp -s "$log_dir/service-status.log" "$log_dir/unchanged-status.log" ||
+    die "The helper restarted Netdata despite the administrator's pkg settings."
 run replace-running pkg-static -j "$smoke" -R /etc/build-repos install -Ufy -r NetdataBuild "/build-repo/All/netdata-$package_version.pkg"
 run restarted-status jexec "$smoke" service netdata onestatus
 if cmp -s "$log_dir/service-status.log" "$log_dir/restarted-status.log" ||
@@ -357,6 +364,11 @@ jq -e --arg version "$agent_version" '.version == $version' "$log_dir/restarted-
     die "The restarted Agent did not serve the expected API version."
 run stop-agent jexec "$smoke" service netdata onestop
 mkdir -p "$smoke_root/etc/rc.conf.d"
+echo 'exit 1' > "$smoke_root/etc/rc.conf.d/netdata"
+if jexec "$smoke" "$helper" > "$log_dir/broken-rc.log" 2>&1 ||
+    ! grep -Fq 'Cannot determine Netdata service state' "$log_dir/broken-rc.log"; then
+    die "The helper did not distinguish an rc failure from a stopped service."
+fi
 echo 'netdata_enable="YES"' > "$smoke_root/etc/rc.conf.d/netdata"
 run replace-stopped pkg-static -j "$smoke" -R /etc/build-repos install -Ufy -r NetdataBuild "/build-repo/All/netdata-$package_version.pkg"
 run still-enabled jexec "$smoke" service netdata enabled

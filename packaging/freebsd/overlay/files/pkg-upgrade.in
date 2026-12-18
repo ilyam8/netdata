@@ -8,6 +8,13 @@ if [ -e "%%PREFIX%%/opnsense/service/templates/OPNsense/Netdata/+TARGETS" ]; the
     exit 0
 fi
 
+# pkg 2.8.4 can dispatch per-package triggers even when they are disabled.
+case "$(%%PREFIX%%/sbin/pkg-static config PKG_TRIGGERS_ENABLE)" in
+    no) exit 0 ;;
+    yes) ;;
+    *) echo "Cannot determine pkg trigger policy. Skipping Netdata restart." >&2; exit 1 ;;
+esac
+
 # pkg performs its own rc actions after triggers when explicitly configured.
 case "$(%%PREFIX%%/sbin/pkg-static config HANDLE_RC_SCRIPTS)" in
     yes) exit 0 ;;
@@ -16,7 +23,15 @@ case "$(%%PREFIX%%/sbin/pkg-static config HANDLE_RC_SCRIPTS)" in
 esac
 
 # A manually started service may be disabled at boot and vice versa.
-previous=$(service netdata onestatus) || exit 0
+status=0
+previous=$(service netdata onestatus) || status=$?
+if [ "$status" -ne 0 ]; then
+    if [ "$status" -eq 1 ] && [ "$previous" = "netdata is not running." ]; then
+        exit 0
+    fi
+    echo "Cannot determine Netdata service state. Check service netdata onestatus." >&2
+    exit "$status"
+fi
 expected=$(%%PREFIX%%/sbin/netdata -v) || exit 1
 [ -n "$expected" ] || exit 1
 

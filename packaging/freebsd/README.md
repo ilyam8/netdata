@@ -89,8 +89,10 @@ reinstallation as a replacement. A repository upgrade still requires pkg to sele
   The helper reads the standard pkg configuration and inherited overrides via `pkg-static config`.
   A separate configuration file passed only to the outer command with `-C` may differ.
 - This requires normal live package transactions with scripts, per-package triggers and pkg installed
-  inside the target. For staged roots, disabled scripts or triggers, or `pkg add`, verify the service
-  separately. When the os-netdata template is present the helper defers to the plugin. This does not
+  inside the target. The helper also checks `PKG_TRIGGERS_ENABLE` because pkg 2.8.4 can still invoke
+  per-package triggers when disabled. For `pkg -r`, `pkg -c`, disabled scripts or triggers, or `pkg add`,
+  verify the service separately. Disable scripts for an externally entered chroot, which lacks the
+  `pkg -c` marker. When the os-netdata template is present the helper defers to the plugin. This does not
   prevent the package manager from replacing a vendor package.
 - A trigger error can leave the package installed and pkg can still exit successfully. Check
   `service netdata onestatus`, `netdatacli ping` and `netdatacli version` against `netdata -v`.
