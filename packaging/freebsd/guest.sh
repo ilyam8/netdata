@@ -123,6 +123,24 @@ check_stopped() {
     fi
 }
 
+# The rc script launches daemon(8) before Netdata writes its PID file.
+wait_for_agent() {
+    local attempt=0
+    show_command curl -fsS --noproxy '*' --max-time 3 "$api/api/v1/info"
+    until curl -fsS --noproxy '*' --max-time 3 "$api/api/v1/info" > "$work/info.json" 2> "$log_dir/http.log" &&
+        jq -e --arg version "$agent_version" '.version == $version' "$work/info.json" >/dev/null &&
+        jexec "$smoke" timeout 3 /usr/local/sbin/netdatacli ping > "$log_dir/ready-cli.log" 2>&1 &&
+        grep -Fxq pong "$log_dir/ready-cli.log"; do
+        attempt=$((attempt + 1))
+        if [ "$attempt" -eq 45 ]; then
+            cat "$log_dir/http.log" >&2
+            tail -n 40 "$smoke_root/var/log/netdata/daemon.log" >&2 || :
+            die "The installed Agent did not return the expected live version and CLI response."
+        fi
+        sleep 2
+    done
+}
+
 [ "$(id -u)" -eq 0 ] || die "Run this script as root inside the FreeBSD build guest."
 os=$(freebsd-version -k)
 case "$os:$(uname -m)" in
@@ -322,19 +340,7 @@ if jexec "$smoke" service netdata enabled; then
 fi
 run start-agent jexec "$smoke" service netdata onestart
 api=http://127.0.0.1:19999
-show_command curl -fsS --noproxy '*' --max-time 3 "$api/api/v1/info"
-attempt=0
-until curl -fsS --noproxy '*' --max-time 3 "$api/api/v1/info" > "$work/info.json" 2> "$log_dir/http.log" &&
-    jq -e --arg version "$agent_version" '.version == $version' "$work/info.json" >/dev/null &&
-    jexec "$smoke" /usr/local/sbin/netdatacli ping >/dev/null 2>&1; do
-    attempt=$((attempt + 1))
-    if [ "$attempt" -eq 45 ]; then
-        cat "$log_dir/http.log" >&2
-        tail -n 40 "$smoke_root/var/log/netdata/daemon.log" >&2 || :
-        die "The installed Agent did not return the expected live version."
-    fi
-    sleep 2
-done
+wait_for_agent
 printf 'live_version=%s\n' "$agent_version" >> "$results/qa.txt"
 run service-status jexec "$smoke" service netdata onestatus
 run cli-ping jexec "$smoke" /usr/local/sbin/netdatacli ping
@@ -385,6 +391,7 @@ check_integrity check-replaced
 printf '%s\n' 'service_upgrade=pass' 'integrity=pass' >> "$results/qa.txt"
 
 run start-before-removal jexec "$smoke" service netdata start
+wait_for_agent
 run before-removal-status jexec "$smoke" service netdata onestatus
 run direct-removal pkg-static -j "$smoke" -R /etc/build-repos delete -y netdata
 run after-removal pkg-static -j "$smoke" query -a '%n'
