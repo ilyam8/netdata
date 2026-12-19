@@ -1,0 +1,140 @@
+---
+name: Sign BSD package repositories
+run-name: BSD ${{ inputs.target }} · package artifact ${{ inputs.artifact_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Prepare an unsigned pair or sign one approved release
+        type: choice
+        options: [assemble, freebsd, opnsense]
+        required: true
+      artifact_id:
+        description: FreeBSD package artifact ID
+        required: true
+        type: string
+      artifact_sha256:
+        description: SHA-256 of the package artifact ZIP
+        required: true
+        type: string
+      candidate_sha256:
+        description: SHA-256 of the original candidate.json
+        required: true
+        type: string
+      pair_artifact_id:
+        description: Pair artifact ID (optional plugin reuse for assembly, required for OPNsense signing)
+        type: string
+      pair_artifact_sha256:
+        description: SHA-256 of that pair ZIP
+        type: string
+      pair_sha256:
+        description: SHA-256 of the exact pair.json
+        type: string
+      approval_b64:
+        description: Detached approval signature in base64, empty for assembly
+        type: string
+  # Only the disposable-key exercise can run from a fork caller.
+  workflow_call:
+    inputs:
+      target:
+        type: string
+        required: true
+      artifact_id:
+        type: string
+        required: true
+      artifact_sha256:
+        type: string
+        required: true
+      candidate_sha256:
+        type: string
+        required: true
+      fixture_workflow:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  PRODUCT: ${{ inputs.target }}
+  ARTIFACT_ID: ${{ inputs.artifact_id }}
+  ARTIFACT_SHA256: ${{ inputs.artifact_sha256 }}
+  CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
+  PAIR_ARTIFACT_ID: ${{ inputs.pair_artifact_id }}
+  PAIR_ARTIFACT_SHA256: ${{ inputs.pair_artifact_sha256 }}
+  PAIR_SHA256: ${{ inputs.pair_sha256 }}
+  APPROVAL_B64: ${{ inputs.approval_b64 }}
+  BSD_SIGNING_ENABLED: ${{ vars.BSD_SIGNING_ENABLED }}
+
+jobs:
+  rehearsal:
+    if: github.event.repository.fork && github.event_name == 'push'
+    uses: ./.github/workflows/bsd-signing-rehearsal.yml
+    with:
+      target: ${{ inputs.target }}
+      artifact_id: ${{ inputs.artifact_id }}
+      artifact_sha256: ${{ inputs.artifact_sha256 }}
+      candidate_sha256: ${{ inputs.candidate_sha256 }}
+      fixture_workflow: ${{ inputs.fixture_workflow }}
+
+  assemble:
+    if: >-
+      github.repository == 'netdata/netdata' && github.event_name == 'workflow_dispatch' &&
+      github.workflow_ref == 'netdata/netdata/.github/workflows/bsd-sign.yml@refs/heads/master' &&
+      github.ref == 'refs/heads/master' && github.ref_protected && github.run_attempt == 1 &&
+      vars.BSD_SIGNING_ENABLED == 'true' && inputs.target == 'assemble'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the hosted runner for KVM
+        run: bash packaging/freebsd/signing/prepare-kvm.sh
+      - name: Assemble a pair for independent review
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CATALOG_PUBLIC_B64: ${{ vars.BSD_OPNSENSE_PUBLIC_B64 }}
+        run: python3 -B packaging/freebsd/signing/signing_job.py prepare
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bsd-pair-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bsd-sign/export/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  sign:
+    if: >-
+      github.repository == 'netdata/netdata' && github.event_name == 'workflow_dispatch' &&
+      github.workflow_ref == 'netdata/netdata/.github/workflows/bsd-sign.yml@refs/heads/master' &&
+      github.ref == 'refs/heads/master' && github.ref_protected && github.run_attempt == 1 &&
+      vars.BSD_SIGNING_ENABLED == 'true' && (inputs.target == 'freebsd' || inputs.target == 'opnsense')
+    environment: ${{ inputs.target == 'freebsd' && 'freebsd-signing' || 'opnsense-signing' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the hosted runner for KVM
+        run: bash packaging/freebsd/signing/prepare-kvm.sh
+      - name: Verify the approved inputs and prepare a keyless guest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CATALOG_PUBLIC_B64: ${{ vars.BSD_CATALOG_PUBLIC_B64 }}
+          APPROVAL_PUBLIC_B64: ${{ vars.BSD_APPROVAL_PUBLIC_B64 }}
+        run: python3 -B packaging/freebsd/signing/signing_job.py prepare
+      - name: Sign offline and verify the complete export on Linux
+        env:
+          CATALOG_PRIVATE_B64: ${{ secrets.BSD_CATALOG_PRIVATE_B64 }}
+        run: python3 -B packaging/freebsd/signing/signing_job.py sign
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bsd-signed-${{ inputs.target }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/bsd-sign/export/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14

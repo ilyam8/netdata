@@ -28,8 +28,11 @@ def execute(request, output, key=KEY):
         with (source / "candidate.json").open("rb") as record:
             subprocess.run([sys.executable, "-B", COMPONENT, "agent", "--input", source,
                             "--candidate-sha256", info["subject"], "--output", agent], stdin=record, check=True)
-        subprocess.run([sys.executable, "-B", COMPONENT, "plugin", "--framework", request / "framework",
-                        "--public-key", public, "--output", plugin], check=True)
+        if (request / "retained").is_dir():
+            plugin = request / "retained"
+        else:
+            subprocess.run([sys.executable, "-B", COMPONENT, "plugin", "--framework", request / "framework",
+                            "--public-key", public, "--output", plugin], check=True)
         subprocess.run([sys.executable, "-B", PAIR, "assemble", "--agent", agent, "--plugin", plugin,
                         *options], check=True)
         return checksum(output / "pair.json")

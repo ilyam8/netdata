@@ -9,6 +9,10 @@ The [operator guide](README.md) covers installation and recovery. The plugin use
 loopback feed, fingerprint trust and OPNsense dependencies. No FreeBSD repository is installed on
 the appliance. The test route is separate from the [FreeBSD publisher](../freebsd/REPOSITORY.md).
 
+The [manual Actions workflow](../freebsd/SIGNING.md#dispatch-and-approve) separates keyless
+assembly from signing the externally approved pair. The same operations are shown below for
+an operator-managed release.
+
 ## 1. Prepare reviewed inputs
 
 Use a clean FreeBSD 15.1 amd64 build environment with Python 3.12+, base tar, make, zstd, OpenSSL
