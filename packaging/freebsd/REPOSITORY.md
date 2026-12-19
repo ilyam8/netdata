@@ -223,4 +223,5 @@ serving host receives identical verified generations and retains historical URLs
 key rotation, client trust bootstrap, endpoint and cache policy, read-back monitoring, retention and
 backup/restore. Keep signing out of PR and fork builds. Test the final public route including failure
 recovery before advertising availability. An object-storage backend needs its own publication and
-consistency checks. Installer integration and OPNsense delivery are separate changes.
+consistency checks. The [OPNsense lab publisher](../opnsense/RELEASE.md) uses a separate
+repository and signs the plugin and Agent together.
