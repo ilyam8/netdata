@@ -1,0 +1,44 @@
+---
+name: Check BSD signing against retained fork artifacts
+on:
+  push:
+    branches: [bsd-signing-rehearsal]
+    paths:
+      - .github/workflows/bsd-rehearsal-fixtures.yml
+      - .github/workflows/bsd-signing-rehearsal.yml
+      - packaging/freebsd/**
+      - packaging/opnsense/**
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    if: github.event.repository.fork
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: freebsd
+            artifact: '17309802166'
+            archive: '8497fcf7ddab5c3157740279e6a9f29e0a70ba94b42cddbfbc77c1cd87f76e91'
+            record: 'fbca818fded03336383adf26f45fa1c1e04574f3e4584dff2d6098fa51c897ef'
+            producer: freebsd-split-build
+          - target: freebsd
+            artifact: '17257595600'
+            archive: 'c75df995b524afef41fedebb573fdb4cfb83187b0c2a852c01e71a2dd526ec1e'
+            record: '3184f4d6842a0270a1db7cc5ed571f1a384c3856c6ec661108fd6153068e2cbe'
+            producer: freebsd-check
+          - target: opnsense
+            artifact: '17257091624'
+            archive: '1e24182f241decbd6b2d26c30f0138e5f3920a3be8c75890252bcb1a0cfc0b25'
+            record: 'dfd2e930ba2a180a0013d5abf06e5bb5d5f5527239c29bf76c96e364aaf82124'
+            producer: freebsd-check
+    uses: ./.github/workflows/bsd-signing-rehearsal.yml
+    with:
+      target: ${{ matrix.target }}
+      artifact_id: ${{ matrix.artifact }}
+      artifact_sha256: ${{ matrix.archive }}
+      candidate_sha256: ${{ matrix.record }}
+      fixture_workflow: .github/workflows/${{ matrix.producer }}.yml
