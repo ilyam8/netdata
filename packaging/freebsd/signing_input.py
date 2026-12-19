@@ -46,7 +46,7 @@ def current_run(run, repository, workflow, events):
         require(run["head_branch"] == "master", "expected a master build")
 
 
-def download(repository, artifact_id, expected, workflow, events, archive):
+def producer_info(repository, artifact_id, expected, workflow, events):
     artifact = api(repository, "artifacts/" + number(artifact_id))
     require(str(artifact["id"]) == str(artifact_id) and not artifact["expired"]
             and artifact["digest"] == "sha256:" + digest(expected)
@@ -56,6 +56,22 @@ def download(repository, artifact_id, expected, workflow, events, archive):
     current_run(run, repository, workflow, events)
     require(run["id"] == producer["id"] and run["head_sha"] == producer["head_sha"],
             "artifact producer mismatch")
+    return run, artifact
+
+
+def refresh(data, artifact_id, expected, *, repository=UPSTREAM,
+            workflow=PACKAGE_WORKFLOW, events=("workflow_dispatch", "workflow_run")):
+    """A later rerun can supersede an otherwise valid ZIP while the guest boots."""
+    run, artifact = producer_info(repository, artifact_id, expected, workflow, events)
+    identity = {"repository": repository, "id": number(run["id"]), "attempt": number(run["run_attempt"])}
+    require(identity == data["package_run"] and run["head_sha"] == data["recipe"]
+            and artifact["name"] == f"netdata-{data['version']}-freebsd15-amd64-{run['run_attempt']}",
+            "superseded release input")
+    check_build(data, run)
+
+
+def download(repository, artifact_id, expected, workflow, events, archive):
+    run, artifact = producer_info(repository, artifact_id, expected, workflow, events)
     api(repository, f"artifacts/{artifact_id}/zip", archive)
     require(archive.stat().st_size == artifact["size_in_bytes"] and release.checksum(archive) == expected,
             "downloaded artifact differs from approval")

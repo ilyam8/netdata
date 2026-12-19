@@ -71,10 +71,10 @@ def main():
         request = base / "request"
         request.mkdir()
         subject = os.environ["CANDIDATE_SHA256"]
-        result = signing_input.fetch_candidate(request / "source", os.environ["ARTIFACT_ID"],
-                                              os.environ["ARTIFACT_SHA256"], subject, **options)
+        artifact = (os.environ["ARTIFACT_ID"], os.environ["ARTIFACT_SHA256"])
+        result = signing_input.fetch_candidate(request / "source", *artifact, subject, **options)
         print("Checked", result["channel"], result["version"], result["package"], flush=True)
-        os.environ.pop("GH_TOKEN", None)
+        token = os.environ.pop("GH_TOKEN")
         host.prepare(work)
         if product == "opnsense":
             framework(request)
@@ -91,6 +91,12 @@ def main():
                 manifest = request / "source/pair.json"
             else:
                 manifest = request / "source/candidate.json"
+            # Keep Actions access out of guest processes, including provisioning.
+            os.environ["GH_TOKEN"] = token
+            try:
+                signing_input.refresh(result, *artifact, **options)
+            finally:
+                del os.environ["GH_TOKEN"]
             sign(work, keys, request, product, manifest)
         print("Verified disposable export with the Linux publisher. No deployment.", flush=True)
 

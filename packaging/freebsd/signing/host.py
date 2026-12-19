@@ -113,6 +113,11 @@ def check_export(request, output, info, identity):
     operation = info["operation"]
     if operation == "assemble":
         require(checksum(output / "pair.json") == identity, "wrong assembly record")
+        agent = json.loads((output / "pair.json").read_bytes())["agent"]
+        original = request / "source/candidate.json"
+        require(checksum(original) == info["subject"] == agent["candidate"]
+                and json.loads(original.read_bytes())["package"] == agent["input"],
+                "pair differs from selected candidate")
         return
     require(checksum(output / "receipt.json") == identity, "wrong guest receipt")
     with tempfile.TemporaryDirectory() as state:

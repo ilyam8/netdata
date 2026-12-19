@@ -1,6 +1,7 @@
 """Offline guest isolation and readback boundary."""
 
 import io
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -37,6 +38,20 @@ class GuestTest(unittest.TestCase):
             cmd = run.call_args.args[0]
             self.assertEqual(cmd[cmd.index("-nic") + 1], "none")
             self.assertIn(f"if=virtio,file={key},format=raw,readonly=on", cmd)
+
+    def test_reject_assembly_from_another_candidate(self):
+        request = self.work / "request"
+        (request / "source").mkdir(parents=True)
+        source = request / "source/candidate.json"
+        source.write_text(json.dumps({"package": "b" * 64}))
+        info = {"operation": "assemble", "subject": host.checksum(source)}
+        output = self.work / "result"
+        output.mkdir()
+        record = output / "pair.json"
+        for candidate, package in (("a" * 64, "b" * 64), (info["subject"], "a" * 64)):
+            record.write_text(json.dumps({"agent": {"candidate": candidate, "input": package}}))
+            with self.assertRaisesRegex(ValueError, "selected candidate"):
+                host.check_export(request, output, info, host.checksum(record))
 
     def test_missing_or_failed_shutdown(self):
         for i, log in enumerate((b"", b"NETDATA_FREEBSD_EXIT=1\n",

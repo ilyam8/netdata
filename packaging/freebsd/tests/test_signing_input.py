@@ -71,6 +71,16 @@ class InputTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "superseded"):
             self.fetch()
 
+    def test_refresh_rechecks_attempt_and_artifact_before_approval(self):
+        record = self.fetch()
+        with patch.object(inputs, "api", side_effect=self.api):
+            pins = (record, "101", release.checksum(self.archive))
+            inputs.refresh(*pins)
+            with patch.dict(self.run, run_attempt=3), self.assertRaisesRegex(ValueError, "superseded"):
+                inputs.refresh(*pins)
+            with patch.dict(self.package, expired=True), self.assertRaisesRegex(ValueError, "unavailable"):
+                inputs.refresh(*pins)
+
     def test_mismatched_metadata(self):
         for field, value in (("id", 100), ("digest", "sha256:" + "0" * 64), ("expired", True),
                              ("size_in_bytes", inputs.MAX_ZIP + 1)):
