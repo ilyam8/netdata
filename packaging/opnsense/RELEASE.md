@@ -93,9 +93,17 @@ It uses native pkg fingerprint signing. Independent empty pkg databases check `d
 `packagesite.pkg`. Each must list exactly the approved two origins and fetch both approved files.
 Immutable package objects are shared by pairs. Repeat staging with the same bytes is safe.
 
-Record the observed generation and intended action before queuing the promotion. Set
-`APPROVED_GENERATION` to `empty` only for first activation. For a stale generation, inspect
-the actual head and obtain a fresh decision. Never retry by silently substituting current status.
+`status` describes the live feed. Staging alone leaves this record unchanged.
+
+| Field | How to use it |
+|---|---|
+| `version` | Active pair ID (SHA-256 of `pair.json`). Use this ID for withdrawal or restoration. It is `null` before first activation and after withdrawal. |
+| `generation` | Record this value with the intended action and pass it as `--expect`. Only the initial state uses `empty`. Withdrawal creates a new generation. |
+| `stamp` | Metadata timestamp in Unix seconds. Keep an independent record of the highest value ever served. Use it for `--after` when restoring an older backup. |
+
+For promotion, use the approved target `PAIR_ID` and the recorded `APPROVED_GENERATION`.
+If the generation is stale, inspect the live feed and obtain a fresh decision. Never retry by
+silently substituting current status.
 
 ```sh
 python3.12 -B "$publisher" promote --root "$STATE" --pair-id "$PAIR_ID" \
