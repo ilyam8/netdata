@@ -1,0 +1,7 @@
+NetdataLab: {
+  url: "http://127.0.0.1:18796/opnsense/${ABI}/%%PLUGIN_ABI%%/latest",
+  signature_type: "fingerprints",
+  fingerprints: "/usr/local/etc/pkg/fingerprints/NetdataLab",
+  priority: 7,
+  enabled: no
+}

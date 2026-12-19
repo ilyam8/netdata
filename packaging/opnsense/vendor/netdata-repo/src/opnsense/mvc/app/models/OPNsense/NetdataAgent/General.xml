@@ -1,0 +1,17 @@
+<model>
+    <mount>//OPNsense/netdataagent/general</mount>
+    <description>Netdata Agent settings</description>
+    <version>1.0.0</version>
+    <items>
+        <enabled type="BooleanField">
+            <Default>1</Default>
+            <Required>Y</Required>
+        </enabled>
+        <port type="IntegerField">
+            <Default>19999</Default>
+            <MinimumValue>1024</MinimumValue>
+            <MaximumValue>65535</MaximumValue>
+            <Required>Y</Required>
+        </port>
+    </items>
+</model>
