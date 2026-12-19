@@ -1,29 +1,19 @@
 """Rehearse release signing with public builds and temporary keys. Never deploy from this job."""
 
+import base64
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 import host
 import signing_input
+import signing_job
 from publish import require
 from release import checksum
-
-FRAMEWORK = "fcf2bd2b1b4b40bcee33c24f4109c658866897ec"
-
-
-def framework(work):
-    url = f"https://codeload.github.com/opnsense/plugins/tar.gz/{FRAMEWORK}"
-    archive = work / "framework.tar.gz"
-    subprocess.run(["curl", "-fsSL", "--retry", "3", "--max-time", "120", url, "-o", archive], check=True)
-    target = work / "framework"
-    target.mkdir()
-    # pilot_package.py additionally checks the tree digest before invoking make.
-    subprocess.run(["tar", "-xz", "-f", archive, "-C", target, "--strip-components=1",
-                    "--wildcards", "*/Mk/*", "*/Templates/*", "*/Keywords/*"], check=True)
 
 
 def enroll(key, public):
@@ -34,24 +24,22 @@ def enroll(key, public):
 
 
 def sign(work, keys, request, product, manifest):
-    signature = request / "approval.sig"
-    shutil.copyfile(work / "approval.pub", request / "approval.pub")
+    signature = request / "external.sig"
     subprocess.run(["openssl", "dgst", "-sha256", "-sign", keys / "approval", "-out",
                     signature, manifest], check=True)
-    # Exercise refusal before the key-bearing VM can start.
-    key = (keys / product).read_bytes()
-    signature.rename(request / "original.sig")
-    signature.write_bytes(b"invalid")
+    subject = checksum(manifest)
+    pin = base64.b64encode((work / "approval.pub").read_bytes()).decode()
     output = work / ("checked-" + product)
     try:
-        host.process(work, request, output, product, checksum(manifest), key)
+        signing_job.authorize(request, product, subject, "YmFk", pin)
     except ValueError as error:
         require(str(error) == "release approval failed" and not output.exists(), "unexpected failure mode")
         print("Rejected incorrect approval for", product, flush=True)
     else:
         raise ValueError("invalid approval accepted")
-    (request / "original.sig").replace(signature)
-    host.process(work, request, output, product, checksum(manifest), key)
+    signing_job.authorize(request, product, subject, base64.b64encode(signature.read_bytes()).decode(), pin)
+    signing_job.seal(work, request, output, product, subject,
+                     base64.b64encode((keys / product).read_bytes()).decode())
 
 
 def main():
@@ -77,17 +65,33 @@ def main():
         token = os.environ.pop("GH_TOKEN")
         host.prepare(work)
         if product == "opnsense":
-            framework(request)
+            signing_job.framework(request)
         with tempfile.TemporaryDirectory(dir="/dev/shm") as memory:
             keys = Path(memory)
             enroll(keys / "approval", work / "approval.pub")
             enroll(keys / product, request / "catalog.pub")
             if product == "opnsense":
                 host.process(work, request, base / "assembled", "assemble", subject)
-                request = base / "pair"
-                request.mkdir()
-                (base / "assembled").rename(request / "source")
-                shutil.copyfile(base / "request/catalog.pub", request / "catalog.pub")
+                signing_job.check_pair(base / "assembled", request / "catalog.pub", result, subject)
+                # Transport the unsigned pair as a ZIP and consume it like a separate signing run.
+                archive = base / "pair.zip"
+                assembled = base / "assembled"
+                pair_id = checksum(assembled / "pair.json")
+                with zipfile.ZipFile(archive, "w") as out:
+                    for path in assembled.rglob("*"):
+                        if path.is_file():
+                            out.write(path, path.relative_to(assembled))
+                pair = base / "pair"
+                pair.mkdir()
+                shutil.copyfile(request / "catalog.pub", pair / "catalog.pub")
+                record = signing_job.unpack_pair(archive, pair / "source", pair_id, pair / "catalog.pub")
+                signing_job.match_source(record, result, subject)
+                signing_job.retain_plugin(record, pair / "source", request)
+                host.process(work, request, base / "reused", "assemble", subject)
+                signing_job.check_pair(base / "reused", request / "catalog.pub", result, subject)
+                require(checksum(base / "reused/pair.json") == pair_id, "plugin reuse changed the pair")
+                print("Verified retained plugin and identical pair", pair_id, flush=True)
+                request = pair
                 manifest = request / "source/pair.json"
             else:
                 manifest = request / "source/candidate.json"

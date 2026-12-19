@@ -60,15 +60,7 @@ jobs:
           sh -n packaging/freebsd/signing/guest.sh
           python3 -B -m unittest discover -s packaging/freebsd/tests
       - name: Prepare the hosted runner for KVM
-        run: |
-          set -euo pipefail
-          test -c /dev/kvm
-          sudo apt-get -qq update
-          sudo apt-get -qy install --no-install-recommends qemu-system-x86 qemu-utils genisoimage
-          sudo udevadm settle
-          sudo chgrp "$(id -gn)" /dev/kvm
-          sudo chmod g+rw /dev/kvm
-          test -r /dev/kvm && test -w /dev/kvm
+        run: bash packaging/freebsd/signing/prepare-kvm.sh
       - name: Sign with disposable keys and verify Linux import
         env:
           GH_TOKEN: ${{ github.token }}

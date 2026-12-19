@@ -151,7 +151,10 @@ def process(work, request, output, operation, subject, private=None):
         with tarfile.open(disk, "w") as archive:
             (request / "request.json").write_bytes(candidate.encode(info))
             names = ["request.json", "source", "catalog.pub"]
-            names += ["framework"] if operation == "assemble" else ["approval.pub", "approval.sig"]
+            if operation == "assemble":
+                names.append("retained" if (request / "retained").is_dir() else "framework")
+            else:
+                names += ["approval.pub", "approval.sig"]
             for name in names:
                 archive.add(request / name, arcname=name)
         key = None
