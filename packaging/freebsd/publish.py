@@ -41,11 +41,11 @@ def regular(path):
     return path
 
 
-def native(*args):
+def native(*args, env=ENV):
     # Do not inherit a calling user's pkg overrides or log a signing command.
     # A fallback-format check deliberately omits data.pkg. Keep pkg's expected
     # missing-file warnings out of successful runs.
-    result = subprocess.run([PKG, "-C", "/dev/null", *args], env=ENV, stdin=subprocess.DEVNULL,
+    result = subprocess.run([PKG, "-C", "/dev/null", *args], env=env, stdin=subprocess.DEVNULL,
                             capture_output=True, text=True, timeout=180)
     if result.returncode:
         operation = next(item for item in args if item in {"repo", "update", "fetch", "rquery", "version"})
@@ -54,25 +54,31 @@ def native(*args):
 
 
 def verify_catalog(directory, version, digest, public_key, work):
+    packages = {"netdata": (version, "net-mgmt/netdata", digest)}
+    verify_inventory(directory, packages, {"signature_type": "pubkey", "pubkey": str(public_key)}, work)
+
+
+def verify_inventory(directory, packages, trust, work):
     """Use a fresh pkg database per format. A successful update alone proves nothing."""
-    filename = f"netdata-{version}.pkg"
+    expected = sorted(f"{name} {version} {ABI} {origin}" for name, (version, origin, _) in packages.items())
+    files = {f"{name}-{version}.pkg": digest for name, (version, _, digest) in packages.items()}
     for archive in ("data.pkg", "packagesite.pkg"):
         with tempfile.TemporaryDirectory(dir=work) as temporary:
             base = Path(temporary)
             for subdir in ("conf", "repo/All", "db", "cache"):
                 (base / subdir).mkdir(parents=True)
             repo = base / "repo"
-            for name in ("meta", "meta.conf", archive, f"All/{filename}"):
+            for name in ("meta", "meta.conf", archive, *(f"All/{f}" for f in files)):
                 os.link(regular(directory / name), repo / name)
-            config = {"NetdataCheck": {"url": repo.as_uri(), "enabled": True, "signature_type": "pubkey",
-                                       "pubkey": str(public_key)}}
+            config = {"NetdataCheck": {"url": repo.as_uri(), "enabled": True, **trust}}
             (base / "conf/check.conf").write_text(json.dumps(config))
             opts = ("-R", str(base / "conf"), "-o", f"PKG_DBDIR={base}/db", "-o", f"PKG_CACHEDIR={base}/cache")
             native(*opts, "update", "-qf")
             row = native(*opts, "rquery", "-U", "-r", "NetdataCheck", "-a", "%n %v %q %o")
-            require(row == f"netdata {version} {ABI} net-mgmt/netdata", f"unexpected inventory for {archive}")
-            native(*opts, "fetch", "-Uqy", "-r", "NetdataCheck", "-o", str(base / "fetch"), "netdata")
-            require(checksum(regular(base / "fetch/All" / filename)) == digest, f"wrong payload in {archive}")
+            require(sorted(row.splitlines()) == expected, f"unexpected inventory for {archive}")
+            native(*opts, "fetch", "-Uqy", "-r", "NetdataCheck", "-o", str(base / "fetch"), *packages)
+            for filename, digest in files.items():
+                require(checksum(regular(base / "fetch/All" / filename)) == digest, f"wrong payload in {archive}")
 
 
 def receipt(directory, public_key, digest):
@@ -89,10 +95,7 @@ def public_identity(path, *, private=False):
     return result.stdout
 
 
-def verify_approval(directory, package, root, channel, version, digest, public_key):
-    evidence = directory / "evidence"
-    manifest = regular(evidence / "candidate.json")
-    signature = regular(evidence / "approval.sig")
+def verify_signature(root, public_key, manifest, signature):
     approver = regular(root / "approval.pub")
     require(public_identity(approver) != public_identity(public_key), "use a separate release approval key")
     require(manifest.stat().st_size <= 16384, "oversized candidate record")
@@ -100,6 +103,13 @@ def verify_approval(directory, package, root, channel, version, digest, public_k
                              "-signature", str(signature), str(manifest)],
                             env=ENV, capture_output=True, timeout=30)
     require(result.returncode == 0, "release approval failed")
+
+
+def verify_approval(directory, package, root, channel, version, digest, public_key):
+    evidence = directory / "evidence"
+    manifest = regular(evidence / "candidate.json")
+    signature = regular(evidence / "approval.sig")
+    verify_signature(root, public_key, manifest, signature)
     signed = manifest.read_bytes()
     data = json.loads(signed)
     actual = record(evidence, data["package_run"], data["build"], package)
@@ -154,17 +164,22 @@ def stage(root, channel, version, digest, public_key, package, signing_key, appr
     return "staged"
 
 
-def current(link, channel):
+def read_generation(link, releases):
     if not link.is_symlink():
         require(not link.exists(), "unexpected file at channel URL")
         return {"generation": "empty", "version": None, "stamp": 0}
     target = link.readlink()
     generation = target.parent.name
     require(re.fullmatch("[a-f0-9]{32}", generation)
-            and target == Path("../../releases") / channel / generation / "live"
+            and target == releases / generation / "live"
             and link.is_dir(), "invalid live channel link")
     state = json.loads(regular(link.resolve().parent / "state.json").read_text())
     require(state["generation"] == generation, "generation mismatch")
+    return state
+
+
+def current(link, channel):
+    state = read_generation(link, Path("../../releases") / channel)
     if state["version"] is not None:
         validate_version(channel, state["version"])
     return state
@@ -197,6 +212,14 @@ def activate(root, channel, version, digest, public_key, expected, action, after
                         f"released {name} has changed")
             return "already active"
 
+    packages = [] if action == "withdraw" else [package]
+    return switch_generation(root, link, channel, previous, action, version, digest, public_key, packages, after)
+
+
+def switch_generation(root, link, channel, previous, action, version, digest, public_key, packages, after):
+    """Expose one verified snapshot and retain immutable downloads from earlier heads."""
+    old = previous["version"]
+    signed = root / "signed" / channel
     generation = uuid.uuid4().hex
     # Each head has its own set of payload links. Only the final rename makes
     # new URLs visible. A failed attempt can leave an unreachable generation.
@@ -210,11 +233,12 @@ def activate(root, channel, version, digest, public_key, expected, action, after
         if old:
             for entry in (link / "All").iterdir():
                 os.link(regular(entry), pool / entry.name)
-        public = pool / package.name
-        if public.exists():
-            require(public.samefile(package), "immutable package conflict")
-        else:
-            os.link(package, public)
+        for package in packages:
+            public = pool / package.name
+            if public.exists():
+                require(public.samefile(package), "immutable package conflict")
+            else:
+                os.link(package, public)
         for name in METADATA:
             shutil.copyfile(signed / version / name, live / name)
             os.utime(live / name, (stamp, stamp))
@@ -228,7 +252,7 @@ def activate(root, channel, version, digest, public_key, expected, action, after
     link.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=root) as temporary:
         pending = Path(temporary) / "head"
-        pending.symlink_to(Path("../../releases") / channel / generation / "live")
+        pending.symlink_to(os.path.relpath(live, link.parent))
         pending.replace(link)
     return f"{action} generation={generation}"
 

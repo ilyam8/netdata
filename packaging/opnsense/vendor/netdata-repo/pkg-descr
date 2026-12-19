@@ -1,0 +1,6 @@
+Manage the Netdata Agent from Services > Netdata Agent on a disposable
+OPNsense test appliance. Configure a maintenance window and spread
+automatic updates across appliances using the signed loopback repository.
+Inspect installed and available versions, review the last attempt and
+check or update both components separately from firmware.
+Remove the Agent from this page before removing the plugin.

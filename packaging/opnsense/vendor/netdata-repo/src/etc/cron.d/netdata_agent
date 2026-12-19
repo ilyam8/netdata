@@ -1,0 +1,2 @@
+# Check only an explicitly installed pilot. The updater reports results to syslog.
+* * * * * root /usr/local/bin/python3 -I /usr/local/opnsense/scripts/netdataagent/manage.py scheduled >/dev/null
