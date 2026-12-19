@@ -343,7 +343,7 @@ The Agent's boot setting is independent of the version guard.
 Use the [paired release guide](RELEASE.md) to turn one reviewed FreeBSD CI candidate into
 `netdata-agent`, build the repository plugin with the pinned OPNsense framework and sign a
 separate two-package repository on FreeBSD. Stage the signed export on Linux with the trusted
-public keys. The public key inside the plugin must match the catalog signer.
+public keys. The plugin pins the SHA-256 fingerprint of the catalog signer’s PEM public key.
 Keep the NetdataLab repository disabled in the global pkg configuration.
 
 The plugin and Agent can advance independently. Reuse the exact unchanged component when
