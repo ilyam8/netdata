@@ -6,8 +6,8 @@ publish to a package server. Keep all output isolated from end users.
 
 1. The input workflow calls the unsigned package builder for a newer stable revision.
 2. The signing workflow downloads that artifact and two earlier candidates using their GitHub
-   artifact digests. It reconstructs the earlier candidate records from the original QA and
-   signed source evidence. The newer package must supply its own candidate record.
+   artifact digests. It checks all three original candidate records against
+   their run identities, package bytes, QA and source evidence before lab approval.
 3. A fresh FreeBSD guest uses the reviewed plugin framework and generates three disposable keys
    on tmpfs. For this rehearsal the approver and catalog signers share the guest. The current
    publisher stages and verifies both native catalog formats for each release. The guest also

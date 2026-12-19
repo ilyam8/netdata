@@ -61,18 +61,21 @@ def main():
     for path in (Path("state"), Path("paired")):
         path.mkdir()
         shutil.copyfile(OUT / "approval.pub", path / "approval.pub")
-    for label in ("nightly", "stable", "upgrade"):
+    original = {
+        "nightly": ("2.13.0.654_6", "3184f4d6842a0270a1db7cc5ed571f1a384c3856c6ec661108fd6153068e2cbe"),
+        "stable": ("2.13.1_6", "dfd2e930ba2a180a0013d5abf06e5bb5d5f5527239c29bf76c96e364aaf82124"),
+        "upgrade": ("2.13.1_7", None),
+    }
+    for label, (expected, pin) in original.items():
         src = Path("input") / label
         doc = src / "candidate.json"
-        if label == "upgrade":
-            data = json.loads(doc.read_bytes())
-            require(data["version"] == "2.13.1_7" and data["package_run"]["id"] == "50486321817",
-                    "unexpected upgrade")
-        else:
-            # The retained M3 artifact predates candidate.json. Bind its original run and evidence.
-            job = {"repository": Path("input/repository").read_text().strip(), "id": "50361042359", "attempt": "1"}
-            data = candidate.record(src, job, None)
-            doc.write_bytes(candidate.encode(data))
+        if pin:
+            require(checksum(doc) == pin, "unexpected candidate digest")
+        job = {"repository": Path("input/repository").read_text().strip(),
+               "id": "50361042359" if pin else "50486321817", "attempt": "1"}
+        data = candidate.record(src, job, None)
+        require(data["version"] == expected and candidate.encode(data) == doc.read_bytes(),
+                "unexpected candidate or evidence")
         channel, version, digest = data["channel"], data["version"], data["package"]
         pkg = src / f"netdata-{version}.pkg"
         require(checksum(pkg) == digest, "archive mismatch")
