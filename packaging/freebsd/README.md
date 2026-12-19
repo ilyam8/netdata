@@ -73,7 +73,7 @@ and stages the verified distfiles. It starts a disposable FreeBSD 15.1 ZFS guest
 - [candidate.py](candidate.py) records the package SHA-256, ABI, channel, source and recipe commits, package run
   and attempt, upstream Build run, attempt and distribution artifact ID when triggered, and evidence hashes.
   Manual selections have no associated Build attempt. Recheck the current attempt and artifact ID
-  before using the package.
+  before using the package. See [Approval and trust](REPOSITORY.md#approval-and-trust).
 
 Download the run artifact and check `sha256sum -c SHA256` in the extracted directory. The receipt detects
 corruption. It is not a package signature. Inspect the remaining files before reusing a candidate.
@@ -130,7 +130,7 @@ leave files removed. Check for remaining Agent and collector processes independe
 ## Maintenance and failure diagnosis
 
 - Run `python3 -m unittest discover -s packaging/freebsd/tests` at the repository root with Python 3.12+,
-  tar and either `sha256` or `sha256sum`. Run actionlint on the workflow, Bash syntax checks on the host
+  tar, OpenSSL and either `sha256` or `sha256sum`. Run actionlint on the workflow, Bash syntax checks on the host
   script and sh syntax checks on the guest scripts. After changing the recipe, VM or toolchain, test
   both release channels on hosted runners.
 - If KVM is unavailable, retry on a new runner. Install QEMU before granting the runner access to the
@@ -151,9 +151,10 @@ leave files removed. Check for remaining Agent and collector processes independe
 
 ## Publication boundary
 
-The workflow ends at the Actions artifact. It has read-only repository permissions and no package
-signing credentials. Repository publication, installer integration and appliance delivery are separate
-changes. An Actions artifact is an unsigned test build. Do not configure production systems to use it.
+The workflow ends at an unsigned Actions artifact. It has read-only repository permissions and no
+package signing credentials. The [publisher](REPOSITORY.md) signs independently approved catalogs in a
+FreeBSD guest. Linux verifies the signed export and stages it privately. Promotion is an explicit step.
+Neither merging this change nor completing a build updates a repository.
 
 The tested profile is FreeBSD 15.1-RELEASE-p8 amd64 with pkg 2.9.2. The broader ABI string alone does
 not establish compatibility with every 15.x host. For a jail, image, ports or quarterly refresh, obtain the
