@@ -52,9 +52,10 @@ python3.12 "$publisher" stage --root "$STATE" --channel "$CHANNEL" \
 python3.12 "$publisher" status --root "$STATE" --channel "$CHANNEL"
 ```
 
-Review the returned version, digest and generation. Record the observed generation with the approved
-operation **before** queuing it. Use `empty` only for a never-published channel. Reusing the version
-as an expectation would allow an old job to run after a rollback.
+`status` describes the live channel. Staging leaves that channel unchanged. Review the current version
+and digest when present. Record the observed generation with the approved operation **before** queuing
+it. Use `empty` only for a never-published channel. Checking the version alone would allow an old job
+to run after a rollback.
 
 ```sh
 python3.12 "$publisher" promote --root "$STATE" --channel "$CHANNEL" \
@@ -62,10 +63,11 @@ python3.12 "$publisher" promote --root "$STATE" --channel "$CHANNEL" \
     --expect "$APPROVED_GENERATION"
 ```
 
-- Stage checks the package identity and verifies both native catalog formats independently with empty
-  client databases and a matching fetch. The supplied signing key must match the catalog public key. A retry
-  reuses signed bytes. Changed evidence or package bytes under a staged version fail. Requalify
-  changed builds with a higher revision.
+- Before signing a new catalog, `stage` checks the package identity and matches the signing key to the
+  catalog public key. It verifies both native catalog formats independently with empty client databases
+  and a matching fetch. An `already staged` result verifies and reuses the existing signed bytes without
+  testing the private key against the public key again. Changed evidence or package bytes under a staged
+  version fail. Requalify changed builds with a higher revision.
 - A writer lock covers all state changes. Each generation prepares its own metadata and hard links to
   the new and historical packages. One symlink rename exposes the complete view. An interruption can
   leave unreachable private state. No new package becomes available via the old view.
