@@ -5,6 +5,7 @@ on:
     branches: [bsd-signing-rehearsal]
     paths:
       - .github/workflows/bsd-rehearsal-fixtures.yml
+      - .github/workflows/bsd-sign.yml
       - .github/workflows/bsd-signing-rehearsal.yml
       - packaging/freebsd/**
       - packaging/opnsense/**
@@ -35,7 +36,7 @@ jobs:
             archive: '1e24182f241decbd6b2d26c30f0138e5f3920a3be8c75890252bcb1a0cfc0b25'
             record: 'dfd2e930ba2a180a0013d5abf06e5bb5d5f5527239c29bf76c96e364aaf82124'
             producer: freebsd-check
-    uses: ./.github/workflows/bsd-signing-rehearsal.yml
+    uses: ./.github/workflows/bsd-sign.yml
     with:
       target: ${{ matrix.target }}
       artifact_id: ${{ matrix.artifact }}
