@@ -1,0 +1,19 @@
+---
+name: FreeBSD publication lab - upgrade input
+on:
+  push:
+    branches: [freebsd-split-publication]
+    paths: [.github/workflows/freebsd-split-build.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  stable:
+    if: github.event.repository.fork
+    uses: ./.github/workflows/freebsd.yml
+    with:
+      version: v2.13.1
+      source_sha: bf5685b8a47d644dbee923d28f950a1311b4f365
+      revision: '7'
