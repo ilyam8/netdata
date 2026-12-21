@@ -225,6 +225,42 @@ class PublisherTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "real input"):
             self.stage(item)
 
+    def test_pin_mismatch_does_not_reserve_version(self):
+        first, second = self.candidate(), self.candidate("2.13.1_1")
+        self.stage(first)
+        self.activate(first)
+        generation = self.head()
+
+        # The same RSA key still verifies signatures, but its PEM bytes are pinned.
+        second.public_key = self.base / "alternate.pub"
+        second.public_key.write_bytes(self.public.read_bytes().replace(b"\n", b"\r\n"))
+        self.assertEqual(publish.publish(second), "signed")
+        with self.assertRaisesRegex(ValueError, "trust migration"):
+            self.stage(second)
+        self.assertEqual(self.head(), generation)
+        self.assertFalse((self.root / "signed/stable" / second.version).exists())
+
+        second.public_key = self.public
+        second.output = self.base / "corrected"
+        self.assertEqual(self.stage(second), "staged")
+        self.activate(second, generation)
+        self.assertEqual(publish.current(self.live(), "stable")["version"], second.version)
+
+    def test_withdrawal_retains_channel_pin(self):
+        first, second = self.candidate(), self.candidate("2.13.1_1")
+        self.stage(first)
+        self.activate(first)
+        self.activate(first, self.head(), "withdraw")
+        generation = self.head()
+        second.public_key = self.base / "alternate.pub"
+        second.public_key.write_bytes(self.public.read_bytes() + b"\n")
+        with self.assertRaisesRegex(ValueError, "trust migration"):
+            self.stage(second)
+        with self.assertRaisesRegex(ValueError, "trust migration"):
+            self.activate(second, generation)
+        self.assertEqual(self.head(), generation)
+        self.assertFalse((self.root / "signed/stable" / second.version).exists())
+
     def test_deployment_rechecks_operator_pins(self):
         item = self.candidate()
         publish.publish(item)

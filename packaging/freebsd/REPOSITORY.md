@@ -94,6 +94,9 @@ python3 "$publisher" promote --root "$STATE" --channel "$CHANNEL" \
   staging and again before activation. It relies on the native signer's readback. A retry of the
   same release returns `already staged`. Changed records or catalogs under that version fail.
   Requalify changed builds with a higher revision.
+- After the first promotion, staging and activation require the exact public PEM bytes pinned by
+  that channel, even after withdrawal. A pin mismatch leaves the version available for a corrected
+  export. For intentional key rotation, use a new state root.
 - A writer lock covers all state changes. Each generation prepares its own metadata and hard links to
   the new and historical packages. One symlink rename exposes the complete view. An interruption can
   leave unreachable private state. No new package becomes available via the old view.

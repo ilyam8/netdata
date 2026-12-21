@@ -251,12 +251,7 @@ def current(link, channel):
     return state
 
 
-def activate(root, channel, version, digest, public_key, expected, action, after):
-    link = root / "www" / channel / ABI
-    previous = current(link, channel)
-    require(previous["generation"] == expected, f"expected {expected}, found {previous['generation']}")
-    if expected != "empty":
-        require(checksum(public_key) == previous["public_key"], "key change requires a trust migration")
+def activate(root, channel, version, digest, public_key, link, previous, action, after):
     old = previous["version"]
     signed = root / "signed" / channel
     if action in ("withdraw", "restore"):
@@ -334,15 +329,21 @@ def publish(args):
     root = args.root.resolve()
     with (root / ".lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        link = root / "www" / args.channel / ABI
+        previous = current(link, args.channel)
         if args.action == "status":
-            return json.dumps(current(root / "www" / args.channel / ABI, args.channel), sort_keys=True)
+            return json.dumps(previous, sort_keys=True)
+        # Even a withdrawn channel keeps its pin. Check before reserving an immutable version.
+        if previous["generation"] != "empty":
+            require(checksum(public_key) == previous["public_key"], "key change requires a trust migration")
         common = (root, args.channel, args.version, args.sha256, public_key)
         if args.action == "stage":
             (root / "signed").mkdir(exist_ok=True, mode=0o700)
             return stage(*common, args.input)
+        require(previous["generation"] == args.expect, f"expected {args.expect}, found {previous['generation']}")
         if args.action == "restore":
             require(0 < args.after < 2**40, "expected last served metadata timestamp")
-        return activate(*common, args.expect, args.action, args.after)
+        return activate(*common, link, previous, args.action, args.after)
 
 
 def main():
