@@ -1,0 +1,40 @@
+---
+name: Check BSD signing against retained fork artifacts
+on:
+  push:
+    branches: [bsd-signing-rehearsal]
+    paths:
+      - .github/workflows/bsd-rehearsal-fixtures.yml
+      - .github/workflows/bsd-sign.yml
+      - .github/workflows/bsd-signing-rehearsal.yml
+      - packaging/freebsd/**
+      - packaging/opnsense/**
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  verify:
+    if: github.event.repository.fork
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [freebsd, opnsense]
+        channel: [stable, nightly]
+        include:
+          - channel: stable
+            artifact: '17431503740'
+            archive: 'b0c6014c9e092eeb0163a06d9d301de7d5bbf0de6643ccbffff7ad36786dc6c0'
+            record: '444efb91cd142bff880cef4eed1b5996318a256fa6bc39bed94885a0e89d9de7'
+          - channel: nightly
+            artifact: '17431352975'
+            archive: 'df493ffdedf63616c741b37eefaa45a35c840ed537a9f94f808f0fc414ac4bc2'
+            record: '68e2a52ee1b788970f77ca6d446b8391d626e41d2677816d3f347e3067e94d35'
+    uses: ./.github/workflows/bsd-signing-rehearsal.yml
+    with:
+      target: ${{ matrix.target }}
+      artifact_id: ${{ matrix.artifact }}
+      artifact_sha256: ${{ matrix.archive }}
+      candidate_sha256: ${{ matrix.record }}
+      fixture_workflow: .github/workflows/freebsd-check.yml
