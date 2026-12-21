@@ -4,6 +4,9 @@ Use [publish.py](publish.py) to sign in a temporary FreeBSD guest and deploy on 
 Each FreeBSD 15 amd64 catalog serves one approved Netdata package. Stable and nightly have
 independent heads. Building a candidate grants no signing or deployment access.
 
+The [manual Actions workflow](SIGNING.md) automates native signing and private readback.
+The commands below also work with an operator-run signer and the same Linux import format.
+
 ## Approval and trust
 
 Use Python 3.12+, OpenSSL and the same reviewed checkout on both systems. The signer also needs

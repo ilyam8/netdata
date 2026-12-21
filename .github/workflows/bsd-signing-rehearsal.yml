@@ -1,0 +1,73 @@
+---
+name: BSD signing rehearsal
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Repository to verify with disposable keys
+        required: true
+        type: choice
+        options: [freebsd, opnsense]
+      artifact_id:
+        description: FreeBSD package artifact ID
+        required: true
+        type: string
+      artifact_sha256:
+        description: SHA-256 of the approved artifact ZIP
+        required: true
+        type: string
+      candidate_sha256:
+        description: SHA-256 of the exact candidate.json
+        required: true
+        type: string
+  workflow_call:
+    inputs:
+      target:
+        required: true
+        type: string
+      artifact_id:
+        required: true
+        type: string
+      artifact_sha256:
+        required: true
+        type: string
+      candidate_sha256:
+        required: true
+        type: string
+      fixture_workflow:
+        required: false
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  rehearse:
+    if: >-
+      (github.repository == 'netdata/netdata' && github.ref == 'refs/heads/master' &&
+       github.event_name == 'workflow_dispatch') ||
+      (github.event.repository.fork && github.event_name == 'push')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check release inputs and offline guest scripts
+        run: |
+          sh -n packaging/freebsd/signing/guest.sh
+          python3 -B -m unittest discover -s packaging/freebsd/tests
+      - name: Prepare the hosted runner for KVM
+        run: bash packaging/freebsd/signing/prepare-kvm.sh
+      - name: Sign with disposable keys and verify Linux import
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IS_FORK: ${{ github.event.repository.fork }}
+          TARGET: ${{ inputs.target }}
+          FIXTURE_WORKFLOW: ${{ inputs.fixture_workflow }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+          ARTIFACT_SHA256: ${{ inputs.artifact_sha256 }}
+          CANDIDATE_SHA256: ${{ inputs.candidate_sha256 }}
+        run: python3 -B packaging/freebsd/signing/rehearse.py
