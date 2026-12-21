@@ -107,8 +107,7 @@ def retain_plugin(record, directory, request):
     shutil.copyfile(directory / "All" / filename, plugin / filename)
 
 
-def prepare(base, env):
-    current_checkout()
+def selection(env):
     product = env["PRODUCT"]
     candidate_id = inputs.digest(env["CANDIDATE_SHA256"])
     artifact = (env["ARTIFACT_ID"], env["ARTIFACT_SHA256"])
@@ -116,6 +115,29 @@ def prepare(base, env):
     require(not any(pair_pins) or all(pair_pins), "supply all three pair identifiers")
     require((product != "opnsense" or all(pair_pins)) and (product != "freebsd" or not any(pair_pins)),
             "wrong pair selection for target")
+    return artifact, candidate_id, pair_pins
+
+
+def candidate_directory(base, product):
+    # Appliance signing uses request/source for the pair, keeping the original Agent separately.
+    return base / ("original" if product == "opnsense" else "request/source")
+
+
+def refresh(base, env):
+    artifact, candidate_id, pair_pins = selection(env)
+    manifest = candidate_directory(base, env["PRODUCT"]) / "candidate.json"
+    require(checksum(manifest) == candidate_id, "unexpected candidate digest")
+    inputs.refresh(json.loads(manifest.read_bytes()), *artifact)
+    if all(pair_pins):
+        run, metadata = inputs.producer_info(inputs.UPSTREAM, *pair_pins[:2], WORKFLOW, ("workflow_dispatch",))
+        pair_producer(run, metadata["name"])
+    current_checkout()
+
+
+def prepare(base, env):
+    current_checkout()
+    product = env["PRODUCT"]
+    artifact, candidate_id, pair_pins = selection(env)
     base.mkdir(mode=0o700)
     request = base / "request"
     request.mkdir()
@@ -123,8 +145,7 @@ def prepare(base, env):
     public.write_bytes(decode(env["CATALOG_PUBLIC_B64"], "catalog pin"))
     public_identity(public)
     source = request / "source"
-    candidate = inputs.fetch_candidate(base / "original" if product == "opnsense" else source,
-                                       *artifact, candidate_id)
+    candidate = inputs.fetch_candidate(candidate_directory(base, product), *artifact, candidate_id)
     subject = candidate_id
     if all(pair_pins):
         archive = base / "pair.zip"
@@ -153,11 +174,7 @@ def prepare(base, env):
         check_pair(output, public, candidate, candidate_id)
         print("Review pair.json SHA-256", checksum(output / "pair.json"))
     env["GH_TOKEN"] = token
-    current_checkout()
-    inputs.refresh(candidate, *artifact)
-    if all(pair_pins):
-        run, metadata = inputs.producer_info(inputs.UPSTREAM, *pair_pins[:2], WORKFLOW, ("workflow_dispatch",))
-        pair_producer(run, metadata["name"])
+    refresh(base, env)
 
 
 def check_pair(output, public, candidate, subject):
@@ -176,8 +193,10 @@ def main():
         product = os.environ["PRODUCT"]
         subject = os.environ["PAIR_SHA256" if product == "opnsense" else "CANDIDATE_SHA256"]
         seal(base / "vm", base / "request", base / "export", product, subject, key)
+    elif sys.argv[1:] == ["verify"]:
+        refresh(base, os.environ)
     else:
-        raise ValueError("expected prepare or sign")
+        raise ValueError("expected prepare, sign or verify")
 
 
 if __name__ == "__main__":

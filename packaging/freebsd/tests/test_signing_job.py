@@ -111,6 +111,58 @@ class SigningJobTest(unittest.TestCase):
             refresh.assert_called_once()
             self.assertFalse((self.root / "valid/export").exists())
 
+    def test_pre_upload_rechecks_original_producers_and_master(self):
+        # Only the read-only API responses change while the guest signs offline.
+        package = dict(id=202, head_repository={"full_name": job.inputs.UPSTREAM}, head_branch="master",
+                       path=job.inputs.PACKAGE_WORKFLOW, head_sha="b"*40, event="workflow_run",
+                       status="completed", conclusion="success", run_attempt=2)
+        build = dict(package, id=41, path=".github/workflows/build.yml", event="workflow_dispatch", run_attempt=3)
+        pair = dict(package, id=303, path=job.WORKFLOW, event="workflow_dispatch", run_attempt=1)
+
+        def artifact(ident, name, run):
+            return dict(id=ident, name=name, digest="sha256:" + "f"*64, size_in_bytes=100, expired=False,
+                        workflow_run=dict(id=run["id"], head_sha=run["head_sha"]))
+
+        responses = {"runs/202": package, "runs/41": build, "runs/303": pair,
+                     "artifacts/101": artifact(101, "netdata-2.13.1_5-freebsd15-amd64-2", package),
+                     "artifacts/102": artifact(102, "bsd-pair-1", pair)}
+        candidate = dict(package_run=dict(repository=job.inputs.UPSTREAM, id="202", attempt="2"),
+                         recipe=package["head_sha"], channel="stable", version="2.13.1_5",
+                         build=dict(id="41", attempt="3", artifact="77"))
+        base = self.root / "bsd-sign"
+        for path in (base / "request/source", base / "original"):
+            path.mkdir(parents=True)
+            (path / "candidate.json").write_bytes(encode(candidate))
+        env = dict(**dispatch(), RUNNER_TEMP=str(self.root), GITHUB_SHA="d"*40, ARTIFACT_ID="101",
+                   ARTIFACT_SHA256="f"*64, CANDIDATE_SHA256=checksum(base / "original/candidate.json"),
+                   PAIR_ARTIFACT_ID="", PAIR_ARTIFACT_SHA256="", PAIR_SHA256="")
+        distribution = {"channel": "stable", "artifact": 77}
+        with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", ["signing_job.py", "verify"]), \
+                patch.object(job.inputs, "api", side_effect=lambda repo, path: responses[path]), \
+                patch.object(job.inputs.release, "select_build", return_value=distribution), \
+                patch.object(job.subprocess, "check_output", return_value=env["GITHUB_SHA"]) as master:
+            job.main()
+            with patch.dict(package, run_attempt=3), self.assertRaisesRegex(ValueError, "superseded"):
+                job.main()
+            with patch.dict(build, run_attempt=4), self.assertRaisesRegex(ValueError, "stale Build"):
+                job.main()
+            with patch.dict(distribution, artifact=78), self.assertRaisesRegex(ValueError, "wrong Build"):
+                job.main()
+            with patch.dict(os.environ, PRODUCT="opnsense", PAIR_ARTIFACT_ID="102",
+                            PAIR_ARTIFACT_SHA256="f"*64, PAIR_SHA256="a"*64):
+                job.main()
+                with patch.dict(pair, run_attempt=2), self.assertRaisesRegex(ValueError, "superseded pair"):
+                    job.main()
+                with patch.dict(responses["artifacts/102"], expired=True), \
+                        self.assertRaisesRegex(ValueError, "unavailable"):
+                    job.main()
+                (base / "original/candidate.json").write_bytes(b"{}")
+                with self.assertRaisesRegex(ValueError, "candidate digest"):
+                    job.main()
+            master.return_value = "e"*40
+            with self.assertRaisesRegex(ValueError, "master changed"):
+                job.main()
+
     def test_pair_zip_matches_original_source_and_public_key(self):
         pub = self.root / "catalog.pub"
         pub.write_bytes(b"fixture")

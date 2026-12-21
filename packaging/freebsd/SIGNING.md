@@ -68,12 +68,18 @@ openssl base64 -A -in approval.sig
 
 The GitHub environment reviewer checks the target, workflow revision and selected artifacts
 against the change record before releasing the job. The workflow verifies the detached approval
-before provisioning and again before native signing. Successful signing produces
-`bsd-signed-<target>-<run>-<attempt>`. Archive the ZIP digest, receipts, approvals, original
-packages and source evidence within 14 days. The native output is verified on Linux with a
-private stage only. Follow the [FreeBSD](REPOSITORY.md#stage-and-promote-on-linux) or
-[appliance](../opnsense/RELEASE.md#5-stage-and-activate-on-linux) procedure for actual deployment.
-Retry transport with the original export. A fresh signing run can produce different catalog bytes.
+before provisioning and again before native signing. After Linux verifies the private export,
+a read-only step rechecks the package run, any triggering Build and distribution artifact,
+the selected pair producer if present, and the signing revision against current master.
+A failed check stops the upload. A successful job produces `bsd-signed-<target>-<run>-<attempt>`.
+Archive the ZIP digest, receipts, approvals, original packages and source evidence within 14 days.
+
+**Before promotion**, repeat the checks against the change record. Confirm the signing revision
+is still current, all selected attempts and artifacts are still valid, and the approval covers
+the exact release and destination. The upload cannot freeze those inputs. If they changed, stop
+and review a fresh dispatch. Otherwise follow the [FreeBSD](REPOSITORY.md#stage-and-promote-on-linux)
+or [appliance](../opnsense/RELEASE.md#5-stage-and-activate-on-linux) procedure. Retry transport
+with the original export. A fresh signing run can produce different catalog bytes.
 
 ## Disposable rehearsal
 
@@ -94,8 +100,9 @@ The selected record establishes the Agent version, channel, package digest, reci
 package attempt and any triggering Build attempt. The workflow rechecks these against the
 current successful runs. An expired or superseded artifact requires a fresh selection.
 
-A fork can run the same disposable exercise from a separate push-triggered caller. This path
-accepts the earlier fork fixture workflows. It cannot provide approval or keys to the signer.
+Fork push jobs call `bsd-signing-rehearsal.yml` directly with the fixture workflow and artifact
+identifiers. The rehearsal rechecks the package after signing. The protected `bsd-sign.yml`
+accepts only manual dispatch and has no reusable entry point for fixtures.
 
 ### What to verify
 

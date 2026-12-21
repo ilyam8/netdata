@@ -61,7 +61,7 @@ def producer_info(repository, artifact_id, expected, workflow, events):
 
 def refresh(data, artifact_id, expected, *, repository=UPSTREAM,
             workflow=PACKAGE_WORKFLOW, events=("workflow_dispatch", "workflow_run")):
-    """A later rerun can supersede an otherwise valid ZIP while the guest boots."""
+    """A later rerun can supersede an otherwise valid ZIP during provisioning or offline signing."""
     run, artifact = producer_info(repository, artifact_id, expected, workflow, events)
     identity = {"repository": repository, "id": number(run["id"]), "attempt": number(run["run_attempt"])}
     require(identity == data["package_run"] and run["head_sha"] == data["recipe"]

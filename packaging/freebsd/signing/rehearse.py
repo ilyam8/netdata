@@ -102,7 +102,9 @@ def main():
             finally:
                 del os.environ["GH_TOKEN"]
             sign(work, keys, request, product, manifest)
-        print("Verified disposable export with the Linux publisher. No deployment.", flush=True)
+        os.environ["GH_TOKEN"] = token
+        signing_input.refresh(result, *artifact, **options)
+        print("Verified disposable export and rechecked the package after signing. No deployment.", flush=True)
 
 
 if __name__ == "__main__":

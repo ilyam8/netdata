@@ -34,24 +34,6 @@ on:
       approval_b64:
         description: Detached approval signature in base64, empty for assembly
         type: string
-  # Only the disposable-key exercise can run from a fork caller.
-  workflow_call:
-    inputs:
-      target:
-        type: string
-        required: true
-      artifact_id:
-        type: string
-        required: true
-      artifact_sha256:
-        type: string
-        required: true
-      candidate_sha256:
-        type: string
-        required: true
-      fixture_workflow:
-        type: string
-        required: true
 
 permissions:
   contents: read
@@ -65,20 +47,9 @@ env:
   PAIR_ARTIFACT_ID: ${{ inputs.pair_artifact_id }}
   PAIR_ARTIFACT_SHA256: ${{ inputs.pair_artifact_sha256 }}
   PAIR_SHA256: ${{ inputs.pair_sha256 }}
-  APPROVAL_B64: ${{ inputs.approval_b64 }}
   BSD_SIGNING_ENABLED: ${{ vars.BSD_SIGNING_ENABLED }}
 
 jobs:
-  rehearsal:
-    if: github.event.repository.fork && github.event_name == 'push'
-    uses: ./.github/workflows/bsd-signing-rehearsal.yml
-    with:
-      target: ${{ inputs.target }}
-      artifact_id: ${{ inputs.artifact_id }}
-      artifact_sha256: ${{ inputs.artifact_sha256 }}
-      candidate_sha256: ${{ inputs.candidate_sha256 }}
-      fixture_workflow: ${{ inputs.fixture_workflow }}
-
   assemble:
     if: >-
       github.repository == 'netdata/netdata' && github.event_name == 'workflow_dispatch' &&
@@ -96,6 +67,7 @@ jobs:
       - name: Assemble a pair for independent review
         env:
           GH_TOKEN: ${{ github.token }}
+          APPROVAL_B64: ${{ inputs.approval_b64 }}
           CATALOG_PUBLIC_B64: ${{ vars.BSD_OPNSENSE_PUBLIC_B64 }}
         run: python3 -B packaging/freebsd/signing/signing_job.py prepare
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -124,6 +96,7 @@ jobs:
       - name: Verify the approved inputs and prepare a keyless guest
         env:
           GH_TOKEN: ${{ github.token }}
+          APPROVAL_B64: ${{ inputs.approval_b64 }}
           CATALOG_PUBLIC_B64: ${{ vars.BSD_CATALOG_PUBLIC_B64 }}
           APPROVAL_PUBLIC_B64: ${{ vars.BSD_APPROVAL_PUBLIC_B64 }}
         run: python3 -B packaging/freebsd/signing/signing_job.py prepare
@@ -131,6 +104,10 @@ jobs:
         env:
           CATALOG_PRIVATE_B64: ${{ secrets.BSD_CATALOG_PRIVATE_B64 }}
         run: python3 -B packaging/freebsd/signing/signing_job.py sign
+      - name: Recheck the selected producers and master before upload
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B packaging/freebsd/signing/signing_job.py verify
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bsd-signed-${{ inputs.target }}-${{ github.run_id }}-${{ github.run_attempt }}
