@@ -1,0 +1,2 @@
+function: "sha256"
+fingerprint: "%%LAB_FINGERPRINT%%"

@@ -1,0 +1,9 @@
+<acl>
+    <page-services-netdataagent>
+        <name>Services: Netdata Agent (install, configure and remove packages)</name>
+        <patterns>
+            <pattern>ui/netdataagent/*</pattern>
+            <pattern>api/netdataagent/*</pattern>
+        </patterns>
+    </page-services-netdataagent>
+</acl>

@@ -1,0 +1,26 @@
+---
+name: OPNsense packaging
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/opnsense.yml
+      - packaging/opnsense/**
+      - packaging/freebsd/**
+      - packaging/release_info.py
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check the plugin, package conversion and paired publisher
+        run: python3 -B -m unittest discover -s packaging/opnsense
+      - name: Check plugin PHP syntax
+        run: find packaging/opnsense/vendor -name '*.php' -print0 | xargs -0 -n1 php -l

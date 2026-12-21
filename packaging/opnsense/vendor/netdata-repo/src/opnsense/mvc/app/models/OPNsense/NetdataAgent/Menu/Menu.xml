@@ -1,0 +1,5 @@
+<menu>
+    <Services>
+        <NetdataAgent VisibleName="Netdata Agent" url="/ui/netdataagent/general/index" cssClass="fa fa-line-chart fa-fw"/>
+    </Services>
+</menu>
