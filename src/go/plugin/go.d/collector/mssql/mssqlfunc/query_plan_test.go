@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +21,10 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc/internal/showplan"
 )
 
-const testPlanQuery = "(@email nvarchar(100))SELECT id, name FROM dbo.customers WHERE email = @email"
+const (
+	testPlanStatement = "SELECT id, name FROM dbo.customers WHERE email = @email"
+	testPlanQuery     = "(@email nvarchar(100))" + testPlanStatement
+)
 
 func testPlanXML(t *testing.T) string {
 	t.Helper()
@@ -104,9 +106,7 @@ func planOptionNames(param funcapi.ParamConfig) (ids []string, selected string) 
 }
 
 func TestQueryPlanReader_GroupsPlans(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	at := func(minute int) time.Time { return time.Date(2026, 1, 1, 10, minute, 0, 0, time.UTC) }
 
 	// The highest ID in a shape has no runs. Other shapes tie on duration.
@@ -139,7 +139,6 @@ func TestQueryPlanReader_GroupsPlans(t *testing.T) {
 		name:   "shop",
 		prefix: "[shop].",
 	}, &stmt))
-	require.NoError(t, mock.ExpectationsWereMet())
 	assert.Equal(t, []int64{70, 71, 72}, stmt.queryIDs)
 	require.Len(t, stmt.plans, 4)
 	shape := stmt.plans[0]
@@ -174,9 +173,7 @@ func TestQueryPlanReader_GroupsPlans(t *testing.T) {
 }
 
 func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 
 	expectQueryHistoryDatabases(mock, "sales", "secret", "shop")
 	expectListedStatements(mock, "sales", []any{5, "SELECT 5", 1, 10.0})
@@ -188,10 +185,10 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 	response := callQueryPlan(t.Context(), db, QueryPlanConfig{}, "", "")
 
 	require.Equal(t, 200, response.Status, response.Message)
-	require.NoError(t, mock.ExpectationsWereMet())
 	statements, selected := planOptionNames(response.RequiredParams[0])
 	assert.Equal(t, []string{statementID("shop", 70), statementID("sales", 5), statementID("shop", 6)}, statements)
 	assert.Equal(t, statementID("shop", 70), selected)
+	assert.Equal(t, testPlanStatement+" · 80% of time · 20.00 ms mean · shop", response.RequiredParams[0].Options[0].Name)
 	assert.Equal(t, "SELECT 6 · 10% of time · 10.00 ms mean · shop", response.RequiredParams[0].Options[2].Name)
 	plans, selected := planOptionNames(response.RequiredParams[1])
 	assert.Equal(t, []string{"auto", "9", "5"}, plans)
@@ -238,9 +235,7 @@ func TestQueryPlan_ShowsTheFirstQueryByDefault(t *testing.T) {
 
 // A row of another Function names the query and the plan by any of their IDs.
 func TestQueryPlan_ShowsTheRequestedPlan(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 
 	tests := map[string]struct {
 		listed         []any
@@ -266,7 +261,6 @@ func TestQueryPlan_ShowsTheRequestedPlan(t *testing.T) {
 			response := callQueryPlan(t.Context(), db, QueryPlanConfig{}, statementID("shop", 71), "4")
 
 			require.Equal(t, 200, response.Status, response.Message)
-			require.NoError(t, mock.ExpectationsWereMet())
 			statements, selected := planOptionNames(response.RequiredParams[0])
 			assert.Equal(t, tc.wantStatements, statements)
 			assert.Equal(t, statementID("shop", 71), selected)
@@ -282,9 +276,7 @@ func TestQueryPlan_ShowsTheRequestedPlan(t *testing.T) {
 }
 
 func TestQueryPlan_KeepsThePlanWithoutTheList(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	expectQueryHistoryDatabases(mock, "shop")
 	expectStatement(mock, 70)
 	expectPlanText(mock, 5, testPlanXML(t))
@@ -293,7 +285,6 @@ func TestQueryPlan_KeepsThePlanWithoutTheList(t *testing.T) {
 	response := callQueryPlan(t.Context(), db, QueryPlanConfig{}, statementID("shop", 70), "5")
 
 	require.Equal(t, 200, response.Status, response.Message)
-	require.NoError(t, mock.ExpectationsWereMet())
 	assert.Len(t, response.Data, 4)
 	assert.Len(t, response.RequiredParams[0].Options, 1)
 	assert.Contains(t, response.Help, "It failed to do so 1 time, last because of NO_INDEX, and used another plan.")
@@ -304,9 +295,7 @@ func TestQueryPlan_ShowsValuesOnlyWhenTurnedOn(t *testing.T) {
 
 	for name, show := range map[string]bool{"default": false, "turned on": true} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			expectQueryHistoryDatabases(mock, "shop")
 			expectStatement(mock, 70)
 			expectPlanText(mock, 9, strings.ReplaceAll(testPlanXML(t), "=[@email]", "=N&apos;"+value+"&apos;"))
@@ -340,9 +329,7 @@ func TestQueryPlan_MasksStoredConstants(t *testing.T) {
 		false: "Filter: a = ? OR b = ? OR c = ? OR d = -8",
 		true:  "Filter: a = -7 OR b = 8 OR c = N'pending 00:00:00' OR d = -8",
 	} {
-		db, mock, err := sqlmock.New()
-		require.NoError(t, err)
-		defer db.Close()
+		db, mock := newMockDB(t)
 		expectQueryHistoryDatabases(mock, "shop")
 		expectStatementText(mock, 70, query)
 		expectPlanText(mock, 9, xml)
@@ -350,8 +337,7 @@ func TestQueryPlan_MasksStoredConstants(t *testing.T) {
 		response := callQueryPlan(t.Context(), db, QueryPlanConfig{
 			ShowValues: show,
 		}, statementID("shop", 70), "")
-		rows := planHistoryRows(t, response)
-		require.NoError(t, mock.ExpectationsWereMet())
+		rows := rowsByColumn(t, response)
 		require.Len(t, rows, 2)
 		assert.Equal(t, want, rows[1]["Conditions"])
 	}
@@ -366,9 +352,7 @@ func TestQueryPlan_WithoutUsableText(t *testing.T) {
 		"unreadable": {text: "<ShowPlanXML>", want: "Netdata cannot read this plan"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			expectQueryHistoryDatabases(mock, "shop")
 			expectStatement(mock, 70)
 			expectPlanText(mock, 9, tc.text)
@@ -386,9 +370,7 @@ func TestQueryPlan_WithoutUsableText(t *testing.T) {
 }
 
 func TestQueryPlan_Info(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-	require.NoError(t, err)
-	defer db.Close()
+	db, mock := newMockDB(t)
 	expectQueryHistoryDatabases(mock, "shop")
 	expectListedStatements(mock, "shop", []any{70, testPlanQuery, 4, 80.0})
 
@@ -398,7 +380,6 @@ func TestQueryPlan_Info(t *testing.T) {
 	})
 
 	require.Equal(t, 200, response.Status, response.Message)
-	require.NoError(t, mock.ExpectationsWereMet())
 	statements, _ := planOptionNames(response.RequiredParams[0])
 	assert.Equal(t, []string{statementID("shop", 70)}, statements)
 	plans, _ := planOptionNames(response.RequiredParams[1])
@@ -504,9 +485,7 @@ func TestQueryPlan_Errors(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-			require.NoError(t, err)
-			defer db.Close()
+			db, mock := newMockDB(t)
 			if tc.prepare != nil {
 				tc.prepare(mock)
 			}
@@ -515,42 +494,6 @@ func TestQueryPlan_Errors(t *testing.T) {
 
 			assert.Equal(t, tc.wantStatus, response.Status)
 			assert.Contains(t, response.Message, tc.wantMessage)
-			require.NoError(t, mock.ExpectationsWereMet())
-		})
-	}
-}
-
-func TestQueryStoreReader_NamesDatabasesWithoutQueryStore(t *testing.T) {
-	var many []string
-	for i := range 23 {
-		many = append(many, fmt.Sprintf("db%02d", i))
-	}
-	for name, tc := range map[string]struct {
-		off  []string
-		want string
-	}{
-		"none": {},
-		"some": {
-			off:  []string{"archive", "sales"},
-			want: "There are no plans from databases where Query Store is off: archive, sales.",
-		},
-		"many": {
-			off:  many,
-			want: "There are no plans from databases where Query Store is off: " + strings.Join(many[:20], ", ") + " and 3 more.",
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherRegexp))
-			require.NoError(t, err)
-			defer db.Close()
-			expectQueryStoreDatabases(mock, []string{"shop"}, tc.off)
-			expectPlanRuns(mock, "shop")
-
-			response := callPlanHistory(t.Context(), db, FunctionsConfig{})
-
-			require.Equal(t, 200, response.Status, response.Message)
-			assert.Equal(t, strings.TrimSpace(planHistoryHelp+"\n\n"+tc.want), response.Help)
-			assert.Empty(t, response.Data)
 		})
 	}
 }

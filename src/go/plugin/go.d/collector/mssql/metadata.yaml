@@ -119,6 +119,10 @@ modules:
             - After the first successful query for active sessions, waiting tasks, worker threads or space in `tempdb`,
               the collector sends empty values when that query fails and other queries still succeed. When readings
               resume, the Netdata Agent leaves any intermediate points empty. A measured zero remains zero.
+            - Counting current locks can be slow on busy servers. The collector requests cancellation after 1 second
+              or the configured `timeout`, whichever is shorter. SQL Server can take longer to confirm cancellation.
+              After a timeout, the collector skips this query for one minute and retries on the next poll.
+              A failed or skipped count leaves a gap in `mssql.locks_by_resource`. Other charts keep updating.
             - `mssql.active_sessions` counts every user session that runs a request once. `cpu` means that it runs or is
               ready to run, the other dimensions name what it waits for. A session with an idle wait, such as `WAITFOR`,
               is not counted. A parallel query counts by what its workers do: as `cpu` when one of them runs, as
@@ -158,8 +162,9 @@ modules:
             - Databases in an availability group have no time without a backup. Every replica records only the backups it
               took itself, so no replica knows the last one. For a mirrored database the same is true of both partners.
               The chart is also missing in Azure SQL Managed Instance, where Azure takes the backups.
-            - If a backup history query fails or times out, the collector sends empty backup ages for databases it
-              has measured and still sees online. This continues during the one-hour pause after a timeout.
+            - If a backup history query fails or times out, or the login may no longer read the history, the collector
+              sends empty backup ages for databases it has measured and still sees online. This continues during the
+              one-hour pause after a timeout.
               If a successful query leaves a database out, for example when `AUTO_CLOSE` closes it, the collector
               sends empty ages twice and stops updating the chart on the third consecutive omission. An offline
               or missing database also counts as an omission when the query fails. Readings resume when the database
@@ -206,7 +211,7 @@ modules:
               are missing and returns at most 500 blockers.
         performance_impact:
           description: |
-            Negligible on the Agent host. On the monitored instance, each collection runs about 25 to 40 lightweight
+            Negligible on the Agent host. On the monitored instance, each collection runs about 15 to 30 lightweight
             queries on one connection against in-memory counters and system views; the per-database and Always On
             queries grow with the number of databases and replicas but typically finish in milliseconds. Raise
             `update_every` to lower the query rate.
@@ -245,6 +250,7 @@ modules:
           |:------|:-----------|
           | `VIEW SERVER STATE` | All metrics (dynamic management views and performance counters) and all Functions. On SQL Server 2022 and later the narrower `VIEW SERVER PERFORMANCE STATE` can be granted instead. |
           | `VIEW ANY DEFINITION` | Data file size and database I/O charts (`sys.master_files`), the Always On group, replica and database replica charts (availability group catalog views), and the procedure names in `query-plan` and `plan-history` |
+          | `SELECT` on `msdb.dbo.backupset` and `msdb.dbo.restorehistory` | Time without a backup chart. Every login has it by default, unless an administrator took it away from `public` or closed `msdb` for `guest`. |
           | `SELECT` on `msdb.dbo.sysjobs` | SQL Server Agent job status chart |
           | `SELECT` on `msdb.dbo.sysjobhistory` and `msdb.dbo.sysjobactivity` | SQL Server Agent job execution charts |
           | `SELECT` on `distribution.dbo.MSreplication_monitordata`, `MSpublications` and `MSsubscriptions` | Replication charts (distributor instances only) |
@@ -1048,10 +1054,15 @@ modules:
             | [Plan cache](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-query-stats-transact-sql), when no database has Query Store on or the login cannot read it | One query hash across the whole instance. `Database` is one of the databases that ran it, and is empty for ad hoc batches. | Plans still cached that last ran within the period. Totals include all executions since each plan was cached, even before the period. Restart, recompilation or eviction removes those statistics. |
 
             If a saved sort is unavailable after a source change, Top Queries uses the default sort, normally Total Time.
-            The first rows also name any databases whose Query Store could not be read, and explain why. The plan cache has
-            no lock waits and no standard deviation, memory, log or tempdb columns. Columns also follow the SQL Server
-            version. An empty cell means that the value is not available. System databases are left out, and query text is
-            cut at 4096 UTF-8 bytes.
+            The first rows also name any databases whose Query Store could not be read, and explain why. When the numbers
+            come from Query Store, the help text names the databases where it is off, because their queries are missing
+            here. The plan cache has no lock waits and no standard deviation, memory, log or tempdb columns. Columns also
+            follow the SQL Server version. An empty cell means that the value is not available. System databases are left
+            out.
+
+            Query text is cut at 4096 UTF-8 bytes and has no parameter list, such as `(@id int)`. Query Store keeps a
+            query once for each set of parameter types, so several rows can show the same text.
+            [Query Plan](#query-plan) shows the text with the list.
 
             The Query Plan action of a row opens [Query Plan](#query-plan) with the plan that took the most time. Rows from
             the plan cache do not have it, because Query Plan reads Query Store.
@@ -1081,7 +1092,7 @@ modules:
               - name: Query
                 type: string
                 unit: ""
-                description: "Text of the query, cut at 4096 UTF-8 bytes. It can contain literal values."
+                description: "Text of the query without its parameter list, cut at 4096 UTF-8 bytes. It can contain literal values."
               - name: Total Time
                 type: duration
                 unit: "milliseconds"
@@ -1446,13 +1457,18 @@ modules:
             - The first rows name any databases that could not be read and explain why. Check database access and
               permissions, online status, single-user or restricted-user mode and whether the availability replica allows
               reads.
+            - The help text names the databases where Query Store is off, because their queries are missing here.
 
             An empty cell means the value is unavailable. For waits, zero means that Query Store recorded waits in
             every matching interval but none of that kind for this query. Positive totals can be partial if some
             intervals lack wait data. Sorting by waits flags databases with matching queries, capture currently off
             and no values for the selected wait column.
 
-            System databases are left out, and query text is cut at 4096 UTF-8 bytes. Columns follow the SQL Server version.
+            System databases are left out. Columns follow the SQL Server version.
+
+            Query text is cut at 4096 UTF-8 bytes and has no parameter list, such as `(@id int)`. Query Store keeps a
+            query once for each set of parameter types, so several rows can show the same text.
+            [Query Plan](#query-plan) shows the text with the list.
 
             The Query Plan action of a row opens [Query Plan](#query-plan) with the plan of the last execution. The Plan
             History action opens [Plan History](#plan-history) with the plan changes of that query in the same timeframe.
@@ -1496,7 +1512,7 @@ modules:
               - name: Query
                 type: string
                 unit: ""
-                description: "Text of the query, cut at 4096 UTF-8 bytes. It can contain literal values."
+                description: "Text of the query without its parameter list, cut at 4096 UTF-8 bytes. It can contain literal values."
               - name: Total Time
                 type: duration
                 unit: "milliseconds"
@@ -2068,7 +2084,7 @@ modules:
               - name: Query
                 type: string
                 unit: ""
-                description: "Query text, cut at 4096 UTF-8 bytes. In a warning row, the databases that could not be read and the reason. For a selected query without a plan change in the timeframe, a message that says so."
+                description: "Query text without its parameter list, cut at 4096 UTF-8 bytes. In a warning row, the databases that could not be read and the reason. For a selected query without a plan change in the timeframe, a message that says so."
               - name: Extra CPU
                 type: duration
                 unit: "milliseconds"
@@ -2220,7 +2236,8 @@ modules:
               Managed Instance use the server's time zone rules for timestamps and idle time. During a repeated hour,
               SQL Server uses the offset before the clock change. Older versions only expose the current offset, so
               timestamps and idle time can be off across a clock change.
-            - Query text is limited to 4096 UTF-8 bytes, including the trailing `...` when shortened.
+            - Query text is limited to 4096 UTF-8 bytes, including the trailing `...` when shortened. The parameter list
+              at the start of the text, such as `(@id int)`, is left out.
             - The Function leaves out its own session. Netdata's metric queries can be listed while they run.
 
             The 500-row limit includes each row and its direct and indirect blockers. If that group exceeds 500 rows,
@@ -2610,8 +2627,8 @@ modules:
               during gaps in sampling. They lack request counters and login times. Reporting is best effort.
               A `complete` gap means Netdata detected no loss while reading available reports. Check the warning
               above the rows for missing history after retention.
-            - Query text is cut at 4096 UTF-8 bytes. For an idle session it is the last text that it ran, which may not be the
-              statement that took the lock.
+            - Query text is cut at 4096 UTF-8 bytes, without the parameter list at its start, such as `(@id int)`. For an
+              idle session it is the last text that it ran, which may not be the statement that took the lock.
           parameters:
             - id: server
               name: Server
@@ -3037,7 +3054,7 @@ modules:
                 description: "How long the session had waited when SQL Server found the deadlock."
               - name: Same Pattern
                 type: integer
-                unit: "deadlocks"
+                unit: ""
                 description: "Deadlocks with the same queries and waits in this timeframe, including this one. Empty if any waiting statement is unidentified."
               - name: Batch
                 type: string
@@ -3056,7 +3073,7 @@ modules:
                 description: "Name of the transaction."
               - name: Open Transactions
                 type: integer
-                unit: "transactions"
+                unit: ""
                 visibility: hidden
                 description: "Transactions that the session had open."
               - name: Log Used
@@ -3090,11 +3107,11 @@ modules:
                 description: "Repeated deadlocks: the statements that waited for each other, with ? in place of values, and what each waited for. Text in double quotes stays, because it can be a name."
               - name: Deadlocks
                 type: integer
-                unit: "deadlocks"
+                unit: ""
                 description: "Repeated deadlocks: deadlocks in the timeframe with these queries and objects."
               - name: Victims
                 type: integer
-                unit: "sessions"
+                unit: ""
                 description: "Repeated deadlocks: sessions chosen as deadlock victims."
               - name: First
                 type: timestamp
@@ -3269,7 +3286,7 @@ modules:
               - name: Query
                 type: string
                 unit: ""
-                description: "The text that the client sent, as SQL Server recorded it with the error."
+                description: "The text that the client sent, as SQL Server recorded it with the error, without its parameter list."
               - name: State
                 type: integer
                 unit: ""

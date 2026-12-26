@@ -33,7 +33,7 @@ so the job cannot start. Charts appear only for what the instance actually has a
 
 | Area | Charts appear |
 |:-----|:--------------|
-| Instance: connections, active sessions and what they wait for, worker threads and utilization, space in `tempdb`, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
+| Instance: connections, active sessions and what they wait for, tasks that wait for a CPU or a worker thread, worker threads and utilization, space in `tempdb`, blocked sessions, oldest open transaction, batch requests, compilations, SQL errors, buffer manager, memory, process and OS memory | Always |
 | Instance: CPU usage | SQL Server 2008 R2 and later |
 | Database: transactions, transaction log usage and growth, data and log file sizes, state | Data file sizes need `VIEW ANY DEFINITION` |
 | Database: I/O latency, operations and stall time | User databases with `VIEW ANY DEFINITION`. Latency and operations also cover `tempdb` |
@@ -100,6 +100,7 @@ grant the collector keeps running, and the charts it feeds are missing or stay e
 |:------|:-----------|
 | `VIEW SERVER STATE` | All metrics (dynamic management views and performance counters) and all Functions. On SQL Server 2022 and later the narrower `VIEW SERVER PERFORMANCE STATE` can be granted instead. |
 | `VIEW ANY DEFINITION` | Data file size and database I/O charts (`sys.master_files`), the Always On group, replica and database replica charts (availability group catalog views), and the procedure names in `query-plan` and `plan-history` |
+| `SELECT` on `msdb.dbo.backupset` and `msdb.dbo.restorehistory` | Time without a backup chart. Every login has it by default, unless an administrator took it away from `public` or closed `msdb` for `guest`. |
 | `SELECT` on `msdb.dbo.sysjobs` | SQL Server Agent job status chart |
 | `SELECT` on `msdb.dbo.sysjobhistory` and `msdb.dbo.sysjobactivity` | SQL Server Agent job execution charts |
 | `SELECT` on `distribution.dbo.MSreplication_monitordata`, `MSpublications` and `MSsubscriptions` | Replication charts (distributor instances only) |
@@ -134,8 +135,12 @@ This integration doesn't support auto-detection.
   When the SQL Server start time changes, the collector takes a new baseline. CPU usage for the interval
   across a restart or server switch is discarded.
 - After the first successful query for active sessions, waiting tasks, worker threads or space in `tempdb`,
-  the collector sends empty values when that query fails and other queries still succeed. A measured zero
-  remains zero. The Netdata Agent may still interpolate across a short gap when readings resume.
+  the collector sends empty values when that query fails and other queries still succeed. When readings
+  resume, the Netdata Agent leaves any intermediate points empty. A measured zero remains zero.
+- Counting current locks can be slow on busy servers. The collector requests cancellation after 1 second
+  or the configured `timeout`, whichever is shorter. SQL Server can take longer to confirm cancellation.
+  After a timeout, the collector skips this query for one minute and retries on the next poll.
+  A failed or skipped count leaves a gap in `mssql.locks_by_resource`. Other charts keep updating.
 - `mssql.active_sessions` counts every user session that runs a request once. `cpu` means that it runs or is
   ready to run, the other dimensions name what it waits for. A session with an idle wait, such as `WAITFOR`,
   is not counted. A parallel query counts by what its workers do: as `cpu` when one of them runs, as
@@ -145,8 +150,13 @@ This integration doesn't support auto-detection.
   On a secondary replica that only accepts read-intent connections, set `database` to a readable database
   and `applicationintent=ReadOnly` in the DSN so SQL Server exposes the requests.
 - `mssql.tasks_waiting` counts the tasks that wait for a CPU (`cpu`) or for a free worker thread
-  (`worker_thread`). On a busy server, one of the tasks that wait for a CPU can be waiting for the collector's
+  (`worker_thread`). Tasks that wait for a CPU have everything else they need. Both counts can include internal
+  work of SQL Server. On a busy server, one of the tasks that wait for a CPU can be waiting for the collector's
   own query. A query without a worker thread is not in `mssql.active_sessions`.
+- `mssql.tasks_waiting_busiest_scheduler` shows the longest queue for a single CPU. SQL Server has one
+  scheduler per CPU, and a query can wait on its scheduler while another CPU is idle. Compare the value with
+  `cpu` in `mssql.tasks_waiting`, divided by the number of CPUs that SQL Server uses. If both are similar and
+  stay above zero, SQL Server is short of CPU. If the busiest scheduler is far above, the load is uneven.
 - `mssql.database_io_latency` and `mssql.database_io_operations` cover the interval between successful
   collections. An idle interval shows zero operations and a gap in latency. Both charts need two readings
   of the same files, so they have a gap after a restart, a database replacement or a file change.
@@ -170,8 +180,9 @@ This integration doesn't support auto-detection.
 - Databases in an availability group have no time without a backup. Every replica records only the backups it
   took itself, so no replica knows the last one. For a mirrored database the same is true of both partners.
   The chart is also missing in Azure SQL Managed Instance, where Azure takes the backups.
-- If a backup history query fails or times out, the collector sends empty backup ages for databases it
-  has measured and still sees online. This continues during the one-hour pause after a timeout.
+- If a backup history query fails or times out, or the login may no longer read the history, the collector
+  sends empty backup ages for databases it has measured and still sees online. This continues during the
+  one-hour pause after a timeout.
   If a successful query leaves a database out, for example when `AUTO_CLOSE` closes it, the collector
   sends empty ages twice and stops updating the chart on the third consecutive omission. An offline
   or missing database also counts as an omission when the query fails. Readings resume when the database
@@ -191,9 +202,11 @@ This integration doesn't support auto-detection.
 - The blocking alert uses the average of the longest block over 5 minutes, so it also covers clients that cancel at
   their command timeout and try again. It is not raised when no wait gets longer than a few seconds, such as with
   a command timeout of 5 seconds.
-- When blocked requests use all SQL Server worker threads, the collector can miss samples. During the gap,
-  the blocking alert can still raise or clear based on the last stored samples. Once those samples are too
-  old for evaluation, the alert keeps its last state until collection resumes.
+- When blocked requests use all SQL Server worker threads, the queries of the collector wait too, and all
+  charts can have a gap until threads are free again. `mssql.tasks_waiting` therefore shows the queue for
+  worker threads mostly while it grows or shrinks. During the gap, the blocking alert can still raise or
+  clear based on the last stored samples. Once those samples are too old for evaluation, the alert keeps
+  its last state until collection resumes.
 - The redo rate of an availability database is SQL Server's average over the time it has spent redoing since
   startup, not the rate right now.
 - `top-queries` returns at most `functions.top_queries.limit` query patterns (500) from the last
@@ -218,7 +231,7 @@ This integration doesn't support auto-detection.
 
 #### Performance Impact
 
-Negligible on the Agent host. On the monitored instance, each collection runs about 25 to 40 lightweight
+Negligible on the Agent host. On the monitored instance, each collection runs about 15 to 30 lightweight
 queries on one connection against in-memory counters and system views; the per-database and Always On
 queries grow with the number of databases and replicas but typically finish in milliseconds. Raise
 `update_every` to lower the query rate.
@@ -862,7 +875,8 @@ Metrics:
 | mssql.active_sessions | Active sessions by what they do | cpu, lock, buffer_io, tran_log_io, other_disk_io, network_io, latch, buffer_latch, memory, preemptive, replication, other, parallelism | sessions |
 | mssql.cpu_usage | CPU usage of SQL Server (100% = 1 core) | user, system | percentage |
 | mssql.tasks_waiting | Tasks waiting to run | cpu, worker_thread | tasks |
-| mssql.worker_threads | Worker threads | active, limit | threads |
+| mssql.tasks_waiting_busiest_scheduler | Tasks waiting for a CPU on the busiest scheduler | waiting | tasks |
+| mssql.worker_threads | Worker threads | active | threads |
 | mssql.worker_thread_utilization | SQL Server worker thread utilization | used | percentage |
 | mssql.tempdb_space | Space in the tempdb data files | user_objects, internal_objects, version_store, other, free | bytes |
 | mssql.blocked_processes | Blocked processes | blocked | processes |
@@ -1180,10 +1194,15 @@ reason:
 | [Plan cache](https://learn.microsoft.com/en-us/sql/relational-databases/system-dynamic-management-views/sys-dm-exec-query-stats-transact-sql), when no database has Query Store on or the login cannot read it | One query hash across the whole instance. `Database` is one of the databases that ran it, and is empty for ad hoc batches. | Plans still cached that last ran within the period. Totals include all executions since each plan was cached, even before the period. Restart, recompilation or eviction removes those statistics. |
 
 If a saved sort is unavailable after a source change, Top Queries uses the default sort, normally Total Time.
-The first rows also name any databases whose Query Store could not be read, and explain why. The plan cache has
-no lock waits and no standard deviation, memory, log or tempdb columns. Columns also follow the SQL Server
-version. An empty cell means that the value is not available. System databases are left out, and query text is
-cut at 4096 UTF-8 bytes.
+The first rows also name any databases whose Query Store could not be read, and explain why. When the numbers
+come from Query Store, the help text names the databases where it is off, because their queries are missing
+here. The plan cache has no lock waits and no standard deviation, memory, log or tempdb columns. Columns also
+follow the SQL Server version. An empty cell means that the value is not available. System databases are left
+out.
+
+Query text is cut at 4096 UTF-8 bytes and has no parameter list, such as `(@id int)`. Query Store keeps a
+query once for each set of parameter types, so several rows can show the same text.
+[Query Plan](#query-plan) shows the text with the list.
 
 The Query Plan action of a row opens [Query Plan](#query-plan) with the plan that took the most time. Rows from
 the plan cache do not have it, because Query Plan reads Query Store.
@@ -1253,7 +1272,7 @@ One row per query, preceded by any warnings about the source or missing data. Wh
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
 | Query Hash | string |  | hidden | Hash of the query pattern. Queries that differ only in literal values share it. |
-| Query | string |  |  | Text of the query, cut at 4096 UTF-8 bytes. It can contain literal values. |
+| Query | string |  |  | Text of the query without its parameter list, cut at 4096 UTF-8 bytes. It can contain literal values. |
 | Total Time | duration | milliseconds |  | Time spent in all executions together. The default ranking. |
 | Total CPU | duration | milliseconds |  | CPU time of all executions together. It can exceed the total time when a query runs in parallel. |
 | Lock Wait | duration | milliseconds |  | Recorded time spent waiting for locks across executions. SQL Server 2017 and later, Query Store only. |
@@ -1337,13 +1356,18 @@ Query History estimates which groups overlap the timeframe for each plan and exe
 - The first rows name any databases that could not be read and explain why. Check database access and
   permissions, online status, single-user or restricted-user mode and whether the availability replica allows
   reads.
+- The help text names the databases where Query Store is off, because their queries are missing here.
 
 An empty cell means the value is unavailable. For waits, zero means that Query Store recorded waits in
 every matching interval but none of that kind for this query. Positive totals can be partial if some
 intervals lack wait data. Sorting by waits flags databases with matching queries, capture currently off
 and no values for the selected wait column.
 
-System databases are left out, and query text is cut at 4096 UTF-8 bytes. Columns follow the SQL Server version.
+System databases are left out. Columns follow the SQL Server version.
+
+Query text is cut at 4096 UTF-8 bytes and has no parameter list, such as `(@id int)`. Query Store keeps a
+query once for each set of parameter types, so several rows can show the same text.
+[Query Plan](#query-plan) shows the text with the list.
 
 The Query Plan action of a row opens [Query Plan](#query-plan) with the plan of the last execution. The Plan
 History action opens [Plan History](#plan-history) with the plan changes of that query in the same timeframe.
@@ -1403,7 +1427,7 @@ One row per query and database, preceded by any warnings about missing data.
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
 | Query Hash | string |  | hidden | Hash of the query pattern. Queries that differ only in literal values share it. |
-| Query | string |  |  | Text of the query, cut at 4096 UTF-8 bytes. It can contain literal values. |
+| Query | string |  |  | Text of the query without its parameter list, cut at 4096 UTF-8 bytes. It can contain literal values. |
 | Total Time | duration | milliseconds |  | Time spent in all executions together. The default sort column. |
 | Total CPU | duration | milliseconds |  | CPU time of all executions together. It can exceed the total time when a query runs in parallel. |
 | Lock Wait | duration | milliseconds |  | Recorded time spent waiting for locks across executions. Available from SQL Server 2017. |
@@ -1616,7 +1640,7 @@ One row per query and pair of plans.
 
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
-| Query | string |  |  | Query text, cut at 4096 UTF-8 bytes. In a warning row, the databases that could not be read and the reason. For a selected query without a plan change in the timeframe, a message that says so. |
+| Query | string |  |  | Query text without its parameter list, cut at 4096 UTF-8 bytes. In a warning row, the databases that could not be read and the reason. For a selected query without a plan change in the timeframe, a message that says so. |
 | Extra CPU | duration | milliseconds |  | CPU time that the runs with the new plan used, minus the CPU time that the same number of runs used on average with the previous plan. Negative when the new plan uses less. Empty when there are no counted runs with one of the plans. |
 | CPU Before | duration | milliseconds |  | Average CPU time per run with the previous plan. |
 | CPU After | duration | milliseconds |  | Average CPU time per run with the new plan. |
@@ -1668,7 +1692,8 @@ blocks the most others comes first, and every blocked session is nested under th
   Managed Instance use the server's time zone rules for timestamps and idle time. During a repeated hour,
   SQL Server uses the offset before the clock change. Older versions only expose the current offset, so
   timestamps and idle time can be off across a clock change.
-- Query text is limited to 4096 UTF-8 bytes, including the trailing `...` when shortened.
+- Query text is limited to 4096 UTF-8 bytes, including the trailing `...` when shortened. The parameter list
+  at the start of the text, such as `(@id int)`, is left out.
 - The Function leaves out its own session. Netdata's metric queries can be listed while they run.
 
 The 500-row limit includes each row and its direct and indirect blockers. If that group exceeds 500 rows,
@@ -1882,8 +1907,8 @@ values. If the selection exceeds that limit, shorten the timeframe or filter the
   during gaps in sampling. They lack request counters and login times. Reporting is best effort.
   A `complete` gap means Netdata detected no loss while reading available reports. Check the warning
   above the rows for missing history after retention.
-- Query text is cut at 4096 UTF-8 bytes. For an idle session it is the last text that it ran, which may not be the
-  statement that took the lock.
+- Query text is cut at 4096 UTF-8 bytes, without the parameter list at its start, such as `(@id int)`. For an
+  idle session it is the last text that it ran, which may not be the statement that took the lock.
 
 
 | Aspect | Description |
@@ -2270,7 +2295,7 @@ can show only the newest 1,000 from that second. The notice then points to the s
 | Login | string |  |  | SQL Server login of the session. For a failed login, see the message. |
 | Host | string |  |  | Name of the client computer, as the client reports it. |
 | Database | string |  |  | Current database of the session. |
-| Query | string |  |  | The text that the client sent, as SQL Server recorded it with the error. |
+| Query | string |  |  | The text that the client sent, as SQL Server recorded it with the error, without its parameter list. |
 | State | integer |  | hidden | Tells apart the places in SQL Server that raise the same error. |
 | Query Hash | string |  | hidden | Hash of the query pattern, the same as in Top Queries. |
 

@@ -3,17 +3,42 @@
 package mssql
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"database/sql/driver"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartemit"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/mssql/mssqlfunc"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+// newMockDB returns a server that answers only the expected queries. Its test fails when one of them is not sent.
+func newMockDB(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
+	t.Helper()
+	return newMatchingMockDB(t, sqlmock.QueryMatcherRegexp)
+}
+
+// newMatchingMockDB is newMockDB with another way to compare the text of a query with the expected one.
+func newMatchingMockDB(t *testing.T, matcher sqlmock.QueryMatcher) (*sql.DB, sqlmock.Sqlmock) {
+	t.Helper()
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(matcher))
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		assert.NoError(t, mock.ExpectationsWereMet())
+		_ = db.Close()
+	})
+	return db, mock
+}
 
 // mockCollector returns a collector whose metrics pool is a mock that expects queries in order.
 func mockCollector(t testing.TB) (*Collector, sqlmock.Sqlmock) {
@@ -25,6 +50,7 @@ func mockCollector(t testing.TB) (*Collector, sqlmock.Sqlmock) {
 	t.Cleanup(func() {
 		mock.ExpectClose()
 		c.Cleanup(t.Context())
+		assert.Nil(t, c.db)
 		require.NoError(t, mock.ExpectationsWereMet())
 	})
 	return c, mock
@@ -117,6 +143,7 @@ func expectAllMetrics(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(queryJobCurrentExecutions).WillReturnRows(activityRows().AddRow("J1", 25))
 	expectReplication(mock)
 	expectAvailabilityGroup(mock)
+	expectLocks(mock)
 }
 
 // expectRequired covers the areas that fail the cycle when they are unavailable.
@@ -126,7 +153,6 @@ func expectRequiredOn(mock sqlmock.Sqlmock, version string) {
 	expectInstance(mock, version)
 	expectDatabases(mock)
 	mock.ExpectQuery(queryDatabaseIO).WillReturnRows(appIORows(11000, 100, 15, 200, 18, 10, 10, 40, 12))
-	expectLocks(mock)
 	expectWaits(mock)
 }
 
@@ -135,34 +161,16 @@ func expectInstance(mock sqlmock.Sqlmock, version string) {
 }
 
 func expectInstanceStarted(mock sqlmock.Sqlmock, version string, started time.Time) {
+	expectInstanceViews(mock, version, started)
+	mock.ExpectQuery(queryPerformanceCounters).WillReturnRows(allCounterRows())
+}
+
+func expectInstanceViews(mock sqlmock.Sqlmock, version string, started time.Time) {
 	mock.ExpectQuery(querySessions).WillReturnRows(sessionRows().AddRow(started, 15, 26, version, 3))
 	mock.ExpectQuery(mssqlfunc.QueryBlockedSessions).
 		WillReturnRows(sqlmock.NewRows([]string{"blocked", "wait_ms"}).AddRow(4, 62500))
 	mock.ExpectQuery(mssqlfunc.QueryOldestTransaction).
 		WillReturnRows(sqlmock.NewRows([]string{"age"}).AddRow(725))
-	mock.ExpectQuery(queryBatchRequests).WillReturnRows(sqlmock.NewRows([]string{"requests"}).AddRow(502))
-	mock.ExpectQuery(queryCompilations).WillReturnRows(sqlmock.NewRows([]string{"counter", "value"}).
-		AddRow("SQL Compilations/sec", 20).
-		AddRow("SQL Re-Compilations/sec", 9).
-		AddRow("Auto-Param Attempts/sec", 15).
-		AddRow("Safe Auto-Params/sec", 12).
-		AddRow("Failed Auto-Params/sec", 3))
-	mock.ExpectQuery(querySQLErrors).WillReturnRows(sqlmock.NewRows([]string{"errors"}).AddRow(52))
-	mock.ExpectQuery(queryBufferManager).WillReturnRows(sqlmock.NewRows([]string{"counter", "value"}).
-		AddRow("Page reads/sec", 15).
-		AddRow("Page writes/sec", 22).
-		AddRow("Buffer cache hit ratio", 43).
-		AddRow("Buffer cache hit ratio base", 50).
-		AddRow("Checkpoint pages/sec", 25).
-		AddRow("Page life expectancy", 333).
-		AddRow("Lazy writes/sec", 17).
-		AddRow("Page lookups/sec", 222))
-	mock.ExpectQuery(queryMemoryManager).WillReturnRows(sqlmock.NewRows([]string{"counter", "value"}).
-		AddRow("Total Server Memory (KB)", 1024).
-		AddRow("Connection Memory (KB)", 78).
-		AddRow("Memory Grants Pending", 5).
-		AddRow("External benefit of memory", 7))
-	mock.ExpectQuery(queryPageSplits).WillReturnRows(sqlmock.NewRows([]string{"splits"}).AddRow(161))
 	mock.ExpectQuery(queryProcessMemory).
 		WillReturnRows(sqlmock.NewRows([]string{"resident", "virtual", "utilization", "faults"}).
 			AddRow(352, 440, 80, 4000))
@@ -171,26 +179,74 @@ func expectInstanceStarted(mock sqlmock.Sqlmock, version string, started time.Ti
 			AddRow(765, 235, 510, 490))
 }
 
+// requiredCounterRows has the counters without which a cycle fails, on a named instance.
+func requiredCounterRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"object", "counter", "instance", "value"}).
+		AddRow("MSSQL$PROD:SQL Statistics", "Batch Requests/sec", "", 502).
+		AddRow("MSSQL$PROD:SQL Errors", "Errors/sec", "_Total", 52).
+		AddRow("MSSQL$PROD:Access Methods", "Page Splits/sec", "", 161)
+}
+
+// allCounterRows also has rows from other objects with the same counter.
+func allCounterRows() *sqlmock.Rows {
+	rows := requiredCounterRows()
+	for _, r := range []struct {
+		object, name, instance string
+		value                  int64
+	}{
+		{"SQL Statistics", "SQL Compilations/sec", "", 20},
+		{"SQL Statistics", "SQL Re-Compilations/sec", "", 9},
+		{"SQL Statistics", "Auto-Param Attempts/sec", "", 15},
+		{"SQL Statistics", "Safe Auto-Params/sec", "", 12},
+		{"SQL Statistics", "Failed Auto-Params/sec", "", 3},
+		{"SQL Errors", "Errors/sec", "User Errors", 51},
+		{"Buffer Manager", "Page reads/sec", "", 15},
+		{"Buffer Manager", "Page writes/sec", "", 22},
+		{"Buffer Manager", "Buffer cache hit ratio", "", 43},
+		{"Buffer Manager", "Buffer cache hit ratio base", "", 50},
+		{"Buffer Manager", "Checkpoint pages/sec", "", 25},
+		{"Buffer Manager", "Page life expectancy", "", 333},
+		{"Buffer Node", "Page life expectancy", "000", 111},
+		{"Buffer Manager", "Lazy writes/sec", "", 17},
+		{"Buffer Manager", "Page lookups/sec", "", 222},
+		{"Memory Manager", "Total Server Memory (KB)", "", 1024},
+		{"Memory Manager", "Connection Memory (KB)", "", 78},
+		{"Memory Manager", "Memory Grants Pending", "", 5},
+		{"Memory Manager", "External benefit of memory", "", 7},
+		{"Databases", "Active Transactions", "AppDB", 13},
+		{"Databases", "Transactions/sec", "AppDB", 241},
+		{"Databases", "Write Transactions/sec", "AppDB", 84},
+		{"Databases", "Backup/Restore Throughput/sec", "AppDB", 555},
+		{"Databases", "Log Bytes Flushed/sec", "AppDB", 290},
+		{"Databases", "Log Flushes/sec", "AppDB", 7},
+		{"Databases", "Log Growths", "AppDB", 94},
+		{"Databases", "Log Shrinks", "AppDB", 2},
+		{"Databases", "Log File(s) Used Size (KB)", "AppDB", 257},
+		{"Databases", "Log Truncations", "AppDB", 3},
+		{"Databases", "Log File(s) Size (KB)", "AppDB", 1024},
+		{"Locks", "Number of Deadlocks/sec", "OBJECT", 9},
+		{"Locks", "Lock Waits/sec", "OBJECT", 20},
+		{"Locks", "Lock Timeouts/sec", "OBJECT", 8},
+		{"Locks", "Lock Requests/sec", "OBJECT", 301},
+	} {
+		// The server returns only the counters that the query asks for.
+		if strings.Contains(queryPerformanceCounters, "'"+r.name+"'") {
+			rows.AddRow("MSSQL$PROD:"+r.object, r.name, r.instance, r.value)
+		}
+	}
+	return rows
+}
+
+func databaseStatusRows() *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"id", "name", "state", "is_read_only"})
+}
+
 func expectDatabases(mock sqlmock.Sqlmock) {
-	mock.ExpectQuery(queryDatabaseCounters).WillReturnRows(sqlmock.NewRows([]string{"database", "counter", "value"}).
-		AddRow("AppDB", "Active Transactions", 13).
-		AddRow("AppDB", "Transactions/sec", 241).
-		AddRow("AppDB", "Write Transactions/sec", 84).
-		AddRow("AppDB", "Backup/Restore Throughput/sec", 555).
-		AddRow("AppDB", "Log Bytes Flushed/sec", 290).
-		AddRow("AppDB", "Log Flushes/sec", 7))
 	mock.ExpectQuery(queryDatabaseSize).
 		WillReturnRows(sqlmock.NewRows([]string{"database", "size"}).AddRow("AppDB", 9000))
-	mock.ExpectQuery(queryDatabaseStatus).WillReturnRows(sqlmock.NewRows([]string{"database", "state", "read_only"}).
-		AddRow("AppDB", 0, false).
-		AddRow("model_hidden", 1, true))
-	mock.ExpectQuery(queryDatabaseLogGrowths).
-		WillReturnRows(sqlmock.NewRows([]string{"database", "growths"}).AddRow("AppDB", 94))
-	mock.ExpectQuery(queryDatabaseLogCounters).WillReturnRows(sqlmock.NewRows([]string{"database", "counter", "value"}).
-		AddRow("AppDB", "Log Shrinks", 2).
-		AddRow("AppDB", "Log File(s) Used Size (KB)", 257).
-		AddRow("AppDB", "Log Truncations", 3).
-		AddRow("AppDB", "Log File(s) Size (KB)", 1024))
+	mock.ExpectQuery(queryDatabaseStatus).WillReturnRows(databaseStatusRows().
+		AddRow(5, "AppDB", 0, false).
+		AddRow(6, "model_hidden", 1, true))
 }
 
 var serverStart = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -208,12 +264,8 @@ func appIORows(ms, dr, drMS, dw, dwMS, lr, lrMS, lw, lwMS int64) *sqlmock.Rows {
 		AddRow(5, "AppDB", ms, 2, "log", "b", 1, lr, lrMS, lw, lwMS)
 }
 
+// expectLocks covers the last query of a cycle.
 func expectLocks(mock sqlmock.Sqlmock) {
-	mock.ExpectQuery(queryLockStats).WillReturnRows(sqlmock.NewRows([]string{"resource", "counter", "value"}).
-		AddRow("OBJECT", "Number of Deadlocks/sec", 9).
-		AddRow("OBJECT", "Lock Waits/sec", 20).
-		AddRow("OBJECT", "Lock Timeouts/sec", 8).
-		AddRow("OBJECT", "Lock Requests/sec", 301))
 	mock.ExpectQuery(queryLocksByResource).
 		WillReturnRows(sqlmock.NewRows([]string{"resource", "count"}).AddRow("OBJECT", 32))
 }
@@ -230,6 +282,7 @@ func expectOptional(mock sqlmock.Sqlmock) {
 	expectTempdb(mock)
 	now := serverStart.Add(100 * time.Hour)
 
+	expectBackupAccess(mock, 1)
 	mock.ExpectQuery(queryBackups).WillReturnRows(backupRows().
 		AddRow(5, "AppDB", "app", serverStart, true, now, now, 7,
 			now.Add(-70*time.Second), now.Add(-50*time.Second), now.Add(-30*time.Second)))
@@ -239,6 +292,10 @@ func expectTempdb(mock sqlmock.Sqlmock) {
 	mock.ExpectQuery(queryTempdbSpace).
 		WillReturnRows(sqlmock.NewRows([]string{"user", "internal", "version", "mixed", "free"}).
 			AddRow(8192, 16384, 24576, 32768, 40960))
+}
+
+func expectBackupAccess(mock sqlmock.Sqlmock, history int) {
+	mock.ExpectQuery(queryBackupAccess).WillReturnRows(sqlmock.NewRows([]string{"history"}).AddRow(history))
 }
 
 func backupRows() *sqlmock.Rows {
@@ -336,4 +393,23 @@ func clusterMemberRows() *sqlmock.Rows { return sqlmock.NewRows([]string{"member
 
 func pageRepairRows() *sqlmock.Rows {
 	return sqlmock.NewRows([]string{"database", "successful", "failed"})
+}
+
+// Read back the emitted SET lines. Every chart must have one update at the poll's sample time.
+func chartSamples(t *testing.T, plan chartengine.Plan, sec int64) map[string]string {
+	t.Helper()
+	var buf bytes.Buffer
+	env := chartemit.EmitEnv{TypeID: "test", UpdateEvery: 10, CollectedAt: netdataapi.NewSampleTime(time.Unix(sec, 123456000))}
+	require.NoError(t, chartemit.ApplyPlan(netdataapi.New(&buf), plan, env))
+	require.NotContains(t, buf.String(), metrix.MeasureSetFieldLabel)
+	frames := map[string]string{}
+	for _, section := range strings.Split(buf.String(), "BEGIN 'test.mssql_")[1:] {
+		id, values, ok := strings.Cut(section, "'\n")
+		require.True(t, ok)
+		data, _, ok := strings.Cut(values, fmt.Sprintf("END %d 123456 1\n", sec))
+		require.True(t, ok, id)
+		require.NotContains(t, frames, id)
+		frames[id] = data
+	}
+	return frames
 }

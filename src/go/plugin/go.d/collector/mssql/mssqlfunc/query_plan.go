@@ -20,8 +20,7 @@ const (
 	queryPlanName     = "Query Plan"
 	queryPlanFunction = "mssql:" + queryPlanMethodID
 	queryPlanHelp     = "The execution plans of a query that Query Store recorded, one row per operator. " +
-		"Costs and rows of operators are estimates from when SQL Server compiled the plan. " +
-		"WARNING: Query text may contain unmasked literals (potential PII)."
+		"Costs and rows of operators are estimates from when SQL Server compiled the plan. " + queryTextWarning
 
 	paramStatement = "statement"
 	paramPlan      = "plan"
@@ -77,6 +76,7 @@ func queryPlanParams(statements, plans []funcapi.ParamOption) []funcapi.ParamCon
 
 // funcQueryPlan shows a plan of one query.
 type funcQueryPlan struct {
+	rawFunction
 	router *router
 }
 
@@ -87,17 +87,6 @@ func newFuncQueryPlan(r *router) *funcQueryPlan {
 }
 
 var _ funcapi.RawMethodHandler = (*funcQueryPlan)(nil)
-
-// MethodParams and Handle serve structured requests only; HandleRaw answers for this method.
-func (f *funcQueryPlan) MethodParams(_ context.Context, method string) ([]funcapi.ParamConfig, error) {
-	return nil, fmt.Errorf("method %s takes raw requests", method)
-}
-
-func (f *funcQueryPlan) Handle(_ context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	return funcapi.NotFoundResponse(method)
-}
-
-func (f *funcQueryPlan) Cleanup(context.Context) {}
 
 func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
 	r := f.router
@@ -404,7 +393,7 @@ func statementOptions(listed []listedStatement, displayed *plannedStatement) []f
 		}
 		options = append(options, funcapi.ParamOption{
 			ID:      displayed.optionID(),
-			Name:    statementLabel(displayed.text.display(), displayed.database, runs, displayed.duration(), 0),
+			Name:    statementLabel(displayed.text, displayed.database, runs, displayed.duration(), 0),
 			Default: true,
 		})
 	}
@@ -412,8 +401,8 @@ func statementOptions(listed []listedStatement, displayed *plannedStatement) []f
 }
 
 // statementLabel starts with the text, because a selector cuts the end of a long label.
-func statementLabel(text, database string, runs int64, duration, total float64) string {
-	parts := []string{oneLine(text, queryPlanLabelLength)}
+func statementLabel(text planQueryText, database string, runs int64, duration, total float64) string {
+	parts := []string{oneLine(tableQueryText(string(text)), queryPlanLabelLength)}
 	if total > 0 {
 		parts = append(parts, formatShare(duration/total)+" of time")
 	}
