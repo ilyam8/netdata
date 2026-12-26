@@ -565,7 +565,10 @@ verify_deadlock_info
 capture_statement_history_states
 disable_statement_history_consumers
 
-error_output="$(run_function mysql error-info '__job:local' 'false')"
+# Without the consumers the Function must answer with an error, which run_function does not accept.
+error_output="$WORKDIR/mysql-error-info.json"
+call_function mysql error-info '__job:local' > "$error_output"
+validate "$error_output"
 assert_error_info_not_enabled "$error_output"
 
 run_top_queries mysql
