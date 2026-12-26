@@ -325,7 +325,7 @@ modules:
               - name: Error Attribution
                 type: string
                 unit: ""
-                description: "Status of error detail attribution for this query. Values: enabled (error details available), no_data (no recent error for this digest), not_enabled (statement history consumers disabled), not_supported (required columns unavailable)."
+                description: "Status of error detail attribution for this query. Values: enabled (error details available), no_data (no recent error for this digest), not_enabled (statement history consumers disabled), not_supported (required columns unavailable), unavailable (the statement history could not be read, or not within the collector `timeout`)."
               - name: Error Number
                 type: integer
                 unit: ""

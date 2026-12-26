@@ -339,7 +339,10 @@ func (f *funcTopQueries) enrichWithErrorAttribution(ctx context.Context, data []
 			digests = append(digests, digest)
 		}
 		if len(digests) > 0 {
-			errorStatus, errorDetails = collectMySQLErrorDetailsForDigests(ctx, f.router.deps, f.router.log, digests)
+			// The error columns are optional: their queries share the collector timeout to not hold the rows for long.
+			errCtx, cancel := context.WithTimeout(ctx, f.router.cfg.Timeout.Duration())
+			defer cancel()
+			errorStatus, errorDetails = collectMySQLErrorDetailsForDigests(errCtx, f.router.deps, f.router.log, digests)
 		} else {
 			errorStatus = mysqlErrorAttrNoData
 		}

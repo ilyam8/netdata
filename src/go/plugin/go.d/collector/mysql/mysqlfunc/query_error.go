@@ -9,8 +9,8 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-// isTimeout reports whether a query failed because the timeout of its Function passed. The request reaches a handler
-// only as a cancellation, so a deadline is always that timeout, whatever error the driver returns.
+// isTimeout reports whether a query failed because the deadline of ctx passed, whatever error the driver returns. The
+// request reaches a handler only as a cancellation, so a deadline is always a timeout that the Function has set.
 func isTimeout(ctx context.Context, err error) bool {
 	return err != nil &&
 		(errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded))

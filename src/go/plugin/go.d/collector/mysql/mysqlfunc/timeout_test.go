@@ -33,27 +33,37 @@ type serverQuery struct {
 	rowErr  error // interrupts the read of the first row
 }
 
+// failRow makes the server fail with err at the first row.
+func (q *serverQuery) failRow(err error) {
+	q.rows = [][]driver.Value{make([]driver.Value, len(q.columns))}
+	q.rowErr = err
+}
+
 func TestFunctions_TimeoutLongerThanCollectorTimeout(t *testing.T) {
 	tests := map[string]struct {
 		method  string
 		queries []serverQuery
+		slow    int // how many of the queries are slow, from the first one
 		check   func(t *testing.T, data [][]any)
 	}{
 		"deadlock-info": {
 			method:  deadlockInfoMethodID,
 			queries: deadlockInfoQueries(),
+			slow:    len(deadlockInfoQueries()),
 			check:   func(t *testing.T, data [][]any) { assert.NotEmpty(t, data) },
 		},
 		"error-info": {
 			method:  errorInfoMethodID,
 			queries: errorInfoQueries(),
+			slow:    len(errorInfoQueries()),
 			check: func(t *testing.T, data [][]any) {
 				assert.Equal(t, [][]any{{"digest1", "SELECT 1", "", int64(1064), "42000", "syntax error"}}, data)
 			},
 		},
-		"top-queries with error columns": {
+		"top-queries": {
 			method:  topQueriesMethodID,
 			queries: topQueriesQueries(),
+			slow:    topQueriesRowQueries,
 			check: func(t *testing.T, data [][]any) {
 				assert.Equal(t, [][]any{
 					{"digest1", int64(5), mysqlErrorAttrEnabled, int64(1064), "42000", "syntax error"},
@@ -63,7 +73,7 @@ func TestFunctions_TimeoutLongerThanCollectorTimeout(t *testing.T) {
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			for i := range test.queries {
+			for i := range test.slow {
 				test.queries[i].delay = 2 * testCollectorTimeout
 			}
 
@@ -107,7 +117,7 @@ func TestFunctions_TimeoutWhileReadingRowsAnswers504(t *testing.T) {
 	}{
 		"deadlock-info": {method: deadlockInfoMethodID, queries: deadlockInfoQueries()},
 		"error-info":    {method: errorInfoMethodID, queries: errorInfoQueries()},
-		"top-queries":   {method: topQueriesMethodID, queries: topQueriesQueries()[:3]},
+		"top-queries":   {method: topQueriesMethodID, queries: topQueriesQueries()[:topQueriesRowQueries]},
 	}
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -134,8 +144,7 @@ func TestFuncErrorInfo_FailedQueryIsNotATimeout(t *testing.T) {
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
 			queries := errorInfoQueries()[:test.query+1]
-			queries[test.query].rows = [][]driver.Value{make([]driver.Value, len(queries[test.query].columns))}
-			queries[test.query].rowErr = errors.New("denied")
+			queries[test.query].failRow(errors.New("denied"))
 
 			resp, _ := handleWithServer(t, errorInfoMethodID, queries)
 
@@ -144,20 +153,62 @@ func TestFuncErrorInfo_FailedQueryIsNotATimeout(t *testing.T) {
 	}
 }
 
-// The error columns are optional: a slow error history must not cost the rows of Top Queries, nor hold them for longer
-// than the timeout of the Function.
+// The error columns are optional: their queries share the collector timeout, so that a slow error history does not hold
+// the rows of Top Queries.
 func TestFuncTopQueries_SlowErrorHistoryKeepsRows(t *testing.T) {
-	queries := topQueriesQueries()
-	for i := 3; i < len(queries); i++ {
-		t.Run(fmt.Sprintf("query %d", i+1), func(t *testing.T) {
-			queries := topQueriesQueries()[:i+1]
-			queries[i].delay = time.Hour
+	tests := map[string]struct {
+		queries int // how many queries the server gets
+		delays  map[int]time.Duration
+	}{
+		"consumers":        {queries: 4, delays: map[int]time.Duration{3: time.Hour}},
+		"columns":          {queries: 5, delays: map[int]time.Duration{4: time.Hour}},
+		"rows":             {queries: 6, delays: map[int]time.Duration{5: time.Hour}},
+		"fallback columns": {queries: 7, delays: map[int]time.Duration{6: time.Hour}},
+		"fallback rows":    {queries: 8, delays: map[int]time.Duration{7: time.Hour}},
+		"each within the limit, but not together": {
+			queries: 6,
+			delays: map[int]time.Duration{
+				3: 4 * testCollectorTimeout / 10,
+				4: 4 * testCollectorTimeout / 10,
+				5: 4 * testCollectorTimeout / 10,
+			},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			queries := topQueriesQueries()[:test.queries]
+			for i, delay := range test.delays {
+				queries[i].delay = delay
+			}
 
 			resp, elapsed := handleWithServer(t, topQueriesMethodID, queries)
 
 			require.Equal(t, 200, resp.Status, resp.Message)
-			assert.Len(t, resp.Data, 1)
-			assert.LessOrEqual(t, elapsed, testFunctionTimeout)
+			assert.Equal(t, [][]any{{"digest1", int64(5), mysqlErrorAttrUnavailable, nil, nil, nil}}, resp.Data)
+			assert.Equal(t, testCollectorTimeout, elapsed)
+		})
+	}
+}
+
+func TestFuncTopQueries_FailedErrorHistoryKeepsRows(t *testing.T) {
+	tests := map[string]struct {
+		query      int
+		wantStatus string
+	}{
+		"consumers":     {query: 3, wantStatus: mysqlErrorAttrUnavailable},
+		"columns":       {query: 4, wantStatus: mysqlErrorAttrUnavailable},
+		"rows":          {query: 5, wantStatus: mysqlErrorAttrUnavailable},
+		"fallback rows": {query: 7, wantStatus: mysqlErrorAttrNoData},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			queries := topQueriesQueries()[:test.query+1]
+			queries[test.query].failRow(errors.New("denied"))
+
+			resp, _ := handleWithServer(t, topQueriesMethodID, queries)
+
+			require.Equal(t, 200, resp.Status, resp.Message)
+			assert.Equal(t, [][]any{{"digest1", int64(5), test.wantStatus, nil, nil, nil}}, resp.Data)
 		})
 	}
 }
@@ -214,6 +265,9 @@ func deadlockInfoQueries() []serverQuery {
 func errorInfoQueries() []serverQuery {
 	return append([]serverQuery{performanceSchemaQuery()}, errorHistoryQueries()...)
 }
+
+// topQueriesRowQueries is the number of queries that read the rows. The queries for the error columns follow them.
+const topQueriesRowQueries = 3
 
 func topQueriesQueries() []serverQuery {
 	return append([]serverQuery{

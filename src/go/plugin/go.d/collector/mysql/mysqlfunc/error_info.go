@@ -21,6 +21,7 @@ const (
 	mysqlErrorAttrNotEnabled   = "not_enabled"
 	mysqlErrorAttrNotSupported = "not_supported"
 	mysqlErrorAttrNoData       = "no_data"
+	mysqlErrorAttrUnavailable  = "unavailable" // the history could not be read, or not in time
 )
 
 const errorInfoMethodID = "error-info"
@@ -275,7 +276,7 @@ func collectMySQLErrorDetailsForDigests(ctx context.Context, deps Deps, log *log
 	source, err := detectMySQLErrorHistorySource(ctx, deps)
 	if err != nil {
 		log.Debugf("error attribution: %v", err)
-		return mysqlErrorAttrNotEnabled, nil
+		return mysqlErrorAttrUnavailable, nil
 	}
 	if source.status != mysqlErrorAttrEnabled {
 		return source.status, nil
@@ -284,7 +285,7 @@ func collectMySQLErrorDetailsForDigests(ctx context.Context, deps Deps, log *log
 	rows, err := fetchMySQLErrorHistory(ctx, deps, source, digests, len(digests))
 	if err != nil {
 		log.Debugf("error attribution query failed: %v", err)
-		return mysqlErrorAttrNotEnabled, nil
+		return mysqlErrorAttrUnavailable, nil
 	}
 
 	out := make(map[string]mysqlErrorRow, len(rows))
