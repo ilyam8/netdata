@@ -605,7 +605,7 @@ modules:
               - name: Process ID
                 type: string
                 unit: ""
-                description: "MySQL thread id of the transaction involved in the deadlock."
+                description: "MySQL thread ID of the transaction, or its number in the deadlock (for example `txn-1`) when InnoDB reports no thread."
               - name: Deadlock ID
                 type: string
                 unit: ""
