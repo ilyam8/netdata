@@ -670,7 +670,7 @@ modules:
                 description: |
                   The monitoring user must have SELECT on `performance_schema.*` to read statement history tables.
           availability: |
-            Available when:<br/>• The collector has successfully connected to MySQL<br/>• Performance Schema is enabled, with its statement history consumers (history and/or history_long)<br/>• The account has SELECT on `performance_schema.*`<br/>• Returns HTTP 200 with empty data when no errors are found<br/>• Returns HTTP 503 if the collector is still initializing, Performance Schema is not enabled, the required consumers are not enabled or cannot be read, or the function is disabled (`functions.error_info.disabled`)<br/>• Returns HTTP 500 if the query fails or times out
+            Available when:<br/>• The collector has successfully connected to MySQL<br/>• Performance Schema is enabled, with its statement history consumers (history and/or history_long)<br/>• The account has SELECT on `performance_schema.*`<br/>• Returns HTTP 200 with empty data when no errors are found<br/>• Returns HTTP 503 if the collector is still initializing, Performance Schema is not enabled, the required consumers are not enabled or cannot be read, or the function is disabled (`functions.error_info.disabled`)<br/>• Returns HTTP 500 if the query fails<br/>• Returns HTTP 504 if the query times out
           require_cloud: true
     metrics:
       folding:

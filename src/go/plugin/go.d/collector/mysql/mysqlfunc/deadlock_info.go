@@ -291,7 +291,7 @@ func (f *funcDeadlockInfo) collectData(ctx context.Context) *funcapi.FunctionRes
 
 	statusText, err := f.queryInnoDBStatus(ctx)
 	if err != nil {
-		if errors.Is(err, context.DeadlineExceeded) {
+		if isTimeout(ctx, err) {
 			return f.buildResponse(504, "deadlock query timed out", nil)
 		}
 		if isMySQLPermissionError(err) {
@@ -347,16 +347,13 @@ func (f *funcDeadlockInfo) buildResponse(status int, message string, rowsData []
 }
 
 func (f *funcDeadlockInfo) queryInnoDBStatus(ctx context.Context) (string, error) {
-	qctx, cancel := context.WithTimeout(ctx, f.router.cfg.collectorTimeout())
-	defer cancel()
-
 	db, err := f.router.deps.DB()
 	if err != nil {
 		return "", err
 	}
 
 	var typ, name, status sql.NullString
-	row := db.QueryRowContext(qctx, queryShowEngineInnoDBStatus)
+	row := db.QueryRowContext(ctx, queryShowEngineInnoDBStatus)
 	if err := row.Scan(&typ, &name, &status); err != nil {
 		return "", err
 	}
